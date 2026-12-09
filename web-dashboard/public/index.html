@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Android Remote Control Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-mono selection:bg-cyan-500 selection:text-slate-950">
+    <!-- Header -->
+    <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur px-6 py-3 flex items-center justify-between sticky top-0 z-50">
+        <div class="flex items-center space-x-3">
+            <div class="h-3 w-3 rounded-full bg-cyan-400 animate-pulse"></div>
+            <h1 class="text-lg font-bold tracking-wider text-slate-100 flex items-center gap-2">
+                NEXUS-REMOTE <span class="text-xs px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800">v1.0.0-PROD</span>
+            </h1>
+        </div>
+        <div class="flex items-center space-x-6 text-sm">
+            <div class="flex items-center space-x-2">
+                <span class="text-slate-500">DEVICE:</span>
+                <span id="device-id-badge" class="font-bold text-cyan-400">ANDROID_AGENT_01</span>
+            </div>
+            <div class="flex items-center space-x-2">
+                <span class="text-slate-500">STATUS:</span>
+                <span id="connection-status-badge" class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-950 text-emerald-400 border border-emerald-800">
+                    <span class="h-1.5 w-1.5 rounded-full bg-emerald-400 mr-1.5 animate-ping"></span> ONLINE
+                </span>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 max-w-[1920px] w-full mx-auto">
+        <!-- Left Column: Display Mirroring & Controls -->
+        <section class="lg:col-span-5 flex flex-col items-center justify-start bg-slate-900/50 border border-slate-800 rounded-xl p-4">
+            <!-- Screen Viewport Container -->
+            <div class="relative w-full max-w-[360px] aspect-[9/19] bg-black rounded-3xl border-4 border-slate-800 shadow-2xl overflow-hidden flex flex-col items-center justify-center group" id="viewport-container">
+                <video id="remote-video" class="w-full h-full object-contain pointer-events-none hidden" autoplay playsinline muted></video>
+                <canvas id="stream-canvas" class="w-full h-full object-contain cursor-crosshair"></canvas>
+
+                <!-- Touch Ripple Layer -->
+                <div id="touch-ripple-layer" class="absolute inset-0 pointer-events-none"></div>
+
+                <!-- Hover Telemetry Canvas Overlay -->
+                <div class="absolute top-3 left-3 bg-slate-950/80 backdrop-blur px-2.5 py-1 rounded border border-slate-800 text-[10px] text-slate-400 font-mono flex items-center gap-2 pointer-events-none">
+                    <span>X: <span id="pos-x" class="text-cyan-400">0%</span></span>
+                    <span>Y: <span id="pos-y" class="text-cyan-400">0%</span></span>
+                    <span class="border-l border-slate-700 pl-2">FPS: <span id="fps-counter" class="text-emerald-400">60</span></span>
+                </div>
+            </div>
+
+            <!-- Soft Navigation Keypad -->
+            <div class="w-full max-w-[360px] grid grid-cols-6 gap-2 mt-4">
+                <button onclick="sendKey('BACK')" class="flex flex-col items-center justify-center py-2 bg-slate-800/60 hover:bg-slate-800 border border-slate-700/50 rounded-lg text-slate-300 hover:text-cyan-400 transition">
+                    <i data-lucide="chevron-left" class="w-4 h-4"></i>
+                    <span class="text-[10px] mt-1">Back</span>
+                </button>
+                <button onclick="sendKey('HOME')" class="flex flex-col items-center justify-center py-2 bg-slate-800/60 hover:bg-slate-800 border border-slate-700/50 rounded-lg text-slate-300 hover:text-cyan-400 transition">
+                    <i data-lucide="circle" class="w-4 h-4"></i>
+                    <span class="text-[10px] mt-1">Home</span>
+                </button>
+                <button onclick="sendKey('RECENTS')" class="flex flex-col items-center justify-center py-2 bg-slate-800/60 hover:bg-slate-800 border border-slate-700/50 rounded-lg text-slate-300 hover:text-cyan-400 transition">
+                    <i data-lucide="square" class="w-4 h-4"></i>
+                    <span class="text-[10px] mt-1">Recents</span>
+                </button>
+                <button onclick="sendKey('POWER')" class="flex flex-col items-center justify-center py-2 bg-slate-800/60 hover:bg-slate-800 border border-slate-700/50 rounded-lg text-slate-300 hover:text-red-400 transition">
+                    <i data-lucide="power" class="w-4 h-4"></i>
+                    <span class="text-[10px] mt-1">Power</span>
+                </button>
+                <button onclick="sendKey('VOL_UP')" class="flex flex-col items-center justify-center py-2 bg-slate-800/60 hover:bg-slate-800 border border-slate-700/50 rounded-lg text-slate-300 hover:text-cyan-400 transition">
+                    <i data-lucide="volume-2" class="w-4 h-4"></i>
+                    <span class="text-[10px] mt-1">Vol+</span>
+                </button>
+                <button onclick="sendKey('VOL_DOWN')" class="flex flex-col items-center justify-center py-2 bg-slate-800/60 hover:bg-slate-800 border border-slate-700/50 rounded-lg text-slate-300 hover:text-cyan-400 transition">
+                    <i data-lucide="volume-1" class="w-4 h-4"></i>
+                    <span class="text-[10px] mt-1">Vol-</span>
+                </button>
+            </div>
+        </section>
+
+        <!-- Right Column: Modular Control Center -->
+        <section class="lg:col-span-7 bg-slate-900/50 border border-slate-800 rounded-xl flex flex-col overflow-hidden">
+            <!-- Navigation Tabs -->
+            <div class="flex border-b border-slate-800 bg-slate-900 px-4 pt-2 gap-2">
+                <button onclick="switchTab('files')" id="tab-files" class="px-4 py-2.5 text-xs font-semibold rounded-t-lg border-b-2 border-cyan-400 bg-slate-800/80 text-cyan-400 flex items-center gap-2">
+                    <i data-lucide="folder" class="w-4 h-4"></i> File Explorer
+                </button>
+                <button onclick="switchTab('telemetry')" id="tab-telemetry" class="px-4 py-2.5 text-xs font-semibold rounded-t-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-2">
+                    <i data-lucide="activity" class="w-4 h-4"></i> Telemetry & System
+                </button>
+                <button onclick="switchTab('terminal')" id="tab-terminal" class="px-4 py-2.5 text-xs font-semibold rounded-t-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-2">
+                    <i data-lucide="terminal" class="w-4 h-4"></i> Remote Shell
+                </button>
+                <button onclick="switchTab('config')" id="tab-config" class="px-4 py-2.5 text-xs font-semibold rounded-t-lg border-b-2 border-transparent text-slate-400 hover:text-slate-200 flex items-center gap-2">
+                    <i data-lucide="settings" class="w-4 h-4"></i> Engine Settings
+                </button>
+            </div>
+
+            <!-- Tab Panels Container -->
+            <div class="flex-1 p-4 overflow-y-auto">
+                <!-- PANEL: File Explorer -->
+                <div id="panel-files" class="space-y-4">
+                    <div class="flex items-center justify-between gap-4">
+                        <div class="flex items-center space-x-2 bg-slate-950 px-3 py-1.5 rounded border border-slate-800 flex-1 text-xs">
+                            <i data-lucide="hard-drive" class="w-4 h-4 text-cyan-400"></i>
+                            <span id="current-path" class="text-slate-300">/storage/emulated/0/Download</span>
+                        </div>
+                        <button onclick="uploadFile()" class="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold text-xs rounded flex items-center gap-1.5 transition">
+                            <i data-lucide="upload" class="w-4 h-4"></i> Upload File
+                        </button>
+                    </div>
+
+                    <!-- File List Table -->
+                    <div class="border border-slate-800 rounded-lg overflow-hidden bg-slate-950/40">
+                        <table class="w-full text-left border-collapse text-xs">
+                            <thead>
+                                <tr class="border-b border-slate-800 bg-slate-900/60 text-slate-400">
+                                    <th class="p-3">Name</th>
+                                    <th class="p-3">Size</th>
+                                    <th class="p-3">Permissions</th>
+                                    <th class="p-3 text-right">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="file-list-body" class="divide-y divide-slate-800/50">
+                                <tr class="hover:bg-slate-800/30">
+                                    <td class="p-3 flex items-center gap-2 text-slate-200">
+                                        <i data-lucide="folder-archive" class="w-4 h-4 text-amber-400"></i> Backups
+                                    </td>
+                                    <td class="p-3 text-slate-400">--</td>
+                                    <td class="p-3 text-slate-400">drwxrwx---</td>
+                                    <td class="p-3 text-right">
+                                        <button class="text-cyan-400 hover:underline">Open</button>
+                                    </td>
+                                </tr>
+                                <tr class="hover:bg-slate-800/30">
+                                    <td class="p-3 flex items-center gap-2 text-slate-200">
+                                        <i data-lucide="file-text" class="w-4 h-4 text-cyan-400"></i> system_dump.log
+                                    </td>
+                                    <td class="p-3 text-slate-400">1.4 MB</td>
+                                    <td class="p-3 text-slate-400">-rw-rw----</td>
+                                    <td class="p-3 text-right space-x-2">
+                                        <button class="text-cyan-400 hover:underline">Download</button>
+                                        <button class="text-red-400 hover:underline">Delete</button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- PANEL: Telemetry -->
+                <div id="panel-telemetry" class="hidden space-y-4">
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        <div class="bg-slate-950 p-3 rounded-lg border border-slate-800">
+                            <span class="text-[10px] text-slate-500 uppercase">CPU Usage</span>
+                            <div class="text-lg font-bold text-cyan-400 mt-1">14.2%</div>
+                        </div>
+                        <div class="bg-slate-950 p-3 rounded-lg border border-slate-800">
+                            <span class="text-[10px] text-slate-500 uppercase">RAM Usage</span>
+                            <div class="text-lg font-bold text-emerald-400 mt-1">3.1 / 8.0 GB</div>
+                        </div>
+                        <div class="bg-slate-950 p-3 rounded-lg border border-slate-800">
+                            <span class="text-[10px] text-slate-500 uppercase">Battery</span>
+                            <div class="text-lg font-bold text-amber-400 mt-1">88% ⚡</div>
+                        </div>
+                        <div class="bg-slate-950 p-3 rounded-lg border border-slate-800">
+                            <span class="text-[10px] text-slate-500 uppercase">Bitrate</span>
+                            <div class="text-lg font-bold text-cyan-400 mt-1">2.4 Mbps</div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- PANEL: Terminal -->
+                <div id="panel-terminal" class="hidden h-full flex flex-col space-y-2">
+                    <div id="terminal-output" class="bg-slate-950 p-3 rounded-lg border border-slate-800 font-mono text-xs text-emerald-400 h-64 overflow-y-auto space-y-1">
+                        <div>[SYSTEM] Connection initialized with Android Agent.</div>
+                        <div>[WEBRTC] PeerConnection established. Candidate: srflx.</div>
+                    </div>
+                    <div class="flex gap-2">
+                        <input type="text" id="terminal-input" placeholder="Enter shell command (e.g., pm list packages)..." class="flex-1 bg-slate-950 border border-slate-800 rounded px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 font-mono">
+                        <button onclick="executeShellCommand()" class="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-xs font-bold rounded">Run</button>
+                    </div>
+                </div>
+
+                <!-- PANEL: Settings -->
+                <div id="panel-config" class="hidden space-y-4 text-xs">
+                    <div class="space-y-2">
+                        <label class="block text-slate-400">Firebase Database URL</label>
+                        <input type="text" value="https://nexus-remote-default-rtdb.firebaseio.com" class="w-full bg-slate-950 border border-slate-800 rounded px-3 py-1.5 text-slate-200">
+                    </div>
+                    <div class="space-y-2">
+                        <label class="block text-slate-400">WebRTC STUN/TURN Server</label>
+                        <input type="text" value="stun:stun.l.google.com:19302" class="w-full bg-slate-950 border border-slate-800 rounded px-3 py-1.5 text-slate-200">
+                    </div>
+                    <button class="px-4 py-2 bg-cyan-600 text-slate-950 font-bold rounded">Save Configuration</button>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <script src="assets/js/app.js"></script>
+    <script>lucide.createIcons();</script>
+</body>
+</html>

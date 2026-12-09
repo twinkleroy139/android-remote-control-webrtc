@@ -1,0 +1,4 @@
+/* Custom styling for interactive canvas */
+#viewport-container {
+    box-shadow: 0 0 40px rgba(6, 182, 212, 0.15);
+}
