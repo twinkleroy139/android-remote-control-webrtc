@@ -1,6 +1,36 @@
+from collections import deque
+from datetime import datetime, timezone
+
+
 class EngineSession:
     def __init__(self):
         self.active_connections = {}
+        self.devices = {}
+        self.command_queues = {}
+
+    def record_heartbeat(self, payload: dict):
+        device_id = payload.get("device_id", "ANDROID_AGENT_01")
+        self.devices[device_id] = {
+            "device_id": device_id,
+            "model": payload.get("model", "Unknown"),
+            "sdk": payload.get("sdk"),
+            "accessibility_enabled": bool(payload.get("accessibility_enabled", False)),
+            "capture_running": bool(payload.get("capture_running", False)),
+            "status": "online",
+            "last_seen": datetime.now(timezone.utc).isoformat(),
+        }
+        return self.devices[device_id]
+
+    def enqueue_command(self, device_id: str, command: dict):
+        if device_id not in self.command_queues:
+            self.command_queues[device_id] = deque()
+        self.command_queues[device_id].append(command)
+
+    def pop_command(self, device_id: str):
+        q = self.command_queues.get(device_id)
+        if q and len(q) > 0:
+            return q.popleft()
+        return None
 
     async def handle_connection(self, websocket, device_id: str):
         await websocket.accept()
@@ -8,7 +38,6 @@ class EngineSession:
         try:
             while True:
                 data = await websocket.receive_text()
-                # Process WebRTC signaling frame or input coordinates
                 await websocket.send_text(f"ACK: {data}")
         except Exception:
-            del self.active_connections[device_id]
+            self.active_connections.pop(device_id, None)
