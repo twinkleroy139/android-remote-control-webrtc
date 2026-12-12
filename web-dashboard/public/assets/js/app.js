@@ -3,8 +3,8 @@ const DEVICE_ID = "ANDROID_AGENT_01";
 
 function switchTab(tabName) {
     ['files', 'telemetry', 'terminal', 'config'].forEach(tab => {
-        const panel = document.getElementById(panel-);
-        const btn = document.getElementById(	ab-);
+        const panel = document.getElementById(`panel-${tab}`);
+        const btn = document.getElementById(`tab-${tab}`);
         if (!panel || !btn) return;
         if (tab === tabName) {
             panel.classList.remove('hidden');
@@ -42,7 +42,7 @@ function appendLogLine(text, colorClass = "text-emerald-400") {
 
 async function sendCommand(commandObj) {
     try {
-        const res = await fetch(${API_BASE_URL}/api/command, {
+        const res = await fetch(`${API_BASE_URL}/api/command`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -51,9 +51,9 @@ async function sendCommand(commandObj) {
             })
         });
         const data = await res.json();
-        appendLogLine([CMD QUEUED]  -> ok=, "text-cyan-400");
+        appendLogLine(`[CMD QUEUED] ${JSON.stringify(commandObj)} -> ok=${Boolean(data.queued)}`, "text-cyan-400");
     } catch (err) {
-        appendLogLine([CMD ERROR] Failed to send command: , "text-rose-400");
+        appendLogLine(`[CMD ERROR] Failed to send command: ${err.message}`, "text-rose-400");
     }
 }
 
@@ -63,7 +63,7 @@ async function pollDeviceStatus() {
     const fileBody = document.getElementById('file-list-body');
 
     try {
-        const res = await fetch(${API_BASE_URL}/api/devices/, { cache: "no-store" });
+        const res = await fetch(`${API_BASE_URL}/api/devices/${DEVICE_ID}`, { cache: "no-store" });
         const data = await res.json();
         const isOnline = Boolean(data.online && data.device);
         setConnectionBadge(isOnline);
@@ -71,12 +71,12 @@ async function pollDeviceStatus() {
         if (!isOnline) {
             if (fpsEl) fpsEl.innerText = "0";
             if (telContainer) {
-                telContainer.innerHTML = 
+                telContainer.innerHTML = `
                     <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Device</span><div class="text-sm font-bold text-slate-400 mt-1">Disconnected</div></div>
                     <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Accessibility</span><div class="text-sm font-bold text-slate-400 mt-1">N/A</div></div>
                     <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Capture</span><div class="text-sm font-bold text-slate-400 mt-1">N/A</div></div>
                     <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Last Seen</span><div class="text-xs font-bold text-slate-400 mt-1">Never</div></div>
-                ;
+                `;
             }
             if (fileBody) {
                 fileBody.innerHTML = '<tr><td colspan="4" class="p-4 text-center text-slate-500">No live device file stream connected.</td></tr>';
@@ -87,12 +87,12 @@ async function pollDeviceStatus() {
         const dev = data.device;
         if (fpsEl) fpsEl.innerText = dev.capture_running ? "LIVE" : "IDLE";
         if (telContainer) {
-            telContainer.innerHTML = 
-                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Model</span><div class="text-sm font-bold text-cyan-400 mt-1"> (SDK )</div></div>
-                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Accessibility</span><div class="text-sm font-bold  mt-1"></div></div>
-                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Screen Capture</span><div class="text-sm font-bold  mt-1"></div></div>
-                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Last Heartbeat</span><div class="text-xs font-bold text-cyan-400 mt-1"></div></div>
-            ;
+            telContainer.innerHTML = `
+                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Model</span><div class="text-sm font-bold text-cyan-400 mt-1">${dev.model || "Android"} (SDK ${dev.sdk || "?"})</div></div>
+                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Accessibility</span><div class="text-sm font-bold ${dev.accessibility_enabled ? "text-emerald-400" : "text-amber-400"} mt-1">${dev.accessibility_enabled ? "ACTIVE" : "OFF"}</div></div>
+                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Screen Capture</span><div class="text-sm font-bold ${dev.capture_running ? "text-emerald-400" : "text-slate-400"} mt-1">${dev.capture_running ? "RUNNING" : "STOPPED"}</div></div>
+                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Last Heartbeat</span><div class="text-xs font-bold text-cyan-400 mt-1">${new Date(dev.last_seen).toLocaleTimeString()}</div></div>
+            `;
         }
         if (fileBody && fileBody.innerText.includes("No live device file stream")) {
             fileBody.innerHTML = '<tr><td colspan="4" class="p-4 text-center text-slate-500">Device online. File listing bridge pending.</td></tr>';
@@ -121,8 +121,8 @@ if (canvas) {
         const y = Math.round(((e.clientY - rect.top) / rect.height) * 100);
         const posX = document.getElementById('pos-x');
         const posY = document.getElementById('pos-y');
-        if (posX) posX.innerText = ${x}%;
-        if (posY) posY.innerText = ${y}%;
+        if (posX) posX.innerText = `${x}%`;
+        if (posY) posY.innerText = `${y}%`;
     });
 
     canvas.addEventListener('click', (e) => {
@@ -141,7 +141,7 @@ function executeShellCommand() {
     const input = document.getElementById('terminal-input');
     if (!input || input.value.trim() === '') return;
     const cmd = input.value.trim();
-    appendLogLine($ , "text-emerald-400");
+    appendLogLine(`$ ${cmd}`, "text-emerald-400");
     sendCommand({ type: "shell", command: cmd });
     input.value = '';
 }
