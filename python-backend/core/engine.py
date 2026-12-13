@@ -1,5 +1,6 @@
 from collections import deque
 from datetime import datetime, timezone
+import time
 
 
 class EngineSession:
@@ -7,6 +8,7 @@ class EngineSession:
         self.active_connections = {}
         self.devices = {}
         self.command_queues = {}
+        self.frames = {}
 
     def record_heartbeat(self, payload: dict):
         device_id = payload.get("device_id", "ANDROID_AGENT_01")
@@ -31,6 +33,15 @@ class EngineSession:
         if q and len(q) > 0:
             return q.popleft()
         return None
+
+    def store_frame(self, device_id: str, jpeg_bytes: bytes):
+        self.frames[device_id] = {
+            "data": jpeg_bytes,
+            "ts": time.time(),
+        }
+
+    def get_frame(self, device_id: str):
+        return self.frames.get(device_id)
 
     async def handle_connection(self, websocket, device_id: str):
         await websocket.accept()

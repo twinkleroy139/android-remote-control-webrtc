@@ -1,4 +1,4 @@
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, Request, Response, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Any, Dict, Optional
@@ -59,6 +59,29 @@ def post_command(req: CommandPayload):
 @app.get("/api/commands/{device_id}")
 def get_next_command(device_id: str):
     return engine.pop_command(device_id)
+
+
+@app.post("/api/frame/{device_id}")
+async def post_frame(device_id: str, request: Request):
+    body = await request.body()
+    if body:
+        engine.store_frame(device_id, body)
+    return {"ok": True, "bytes": len(body)}
+
+
+@app.get("/api/frame/{device_id}")
+def get_frame(device_id: str):
+    frame = engine.get_frame(device_id)
+    if not frame or not frame.get("data"):
+        return Response(status_code=204)
+    return Response(
+        content=frame["data"],
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "X-Frame-Timestamp": str(frame["ts"]),
+        },
+    )
 
 
 @app.websocket("/ws/signal/{device_id}")

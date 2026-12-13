@@ -80,4 +80,29 @@ public class BackendClient {
             if (conn != null) conn.disconnect();
         }
     }
+
+    public boolean uploadFrame(byte[] jpegBytes) {
+        if (jpegBytes == null || jpegBytes.length == 0) return false;
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(baseUrl + "/api/frame/" + deviceId);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "image/jpeg");
+            conn.setDoOutput(true);
+            conn.setFixedLengthStreamingMode(jpegBytes.length);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(jpegBytes);
+            }
+            int code = conn.getResponseCode();
+            return code >= 200 && code < 300;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
 }

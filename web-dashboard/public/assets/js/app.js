@@ -1,6 +1,8 @@
 const API_BASE_URL = "https://android-remote-control-webrtc.onrender.com";
 const DEVICE_ID = "ANDROID_AGENT_01";
 
+let frameTimestamps = [];
+
 function switchTab(tabName) {
     ['files', 'telemetry', 'terminal', 'config'].forEach(tab => {
         const panel = document.getElementById(`panel-${tab}`);
@@ -38,6 +40,30 @@ function appendLogLine(text, colorClass = "text-emerald-400") {
     line.innerText = text;
     output.appendChild(line);
     output.scrollTop = output.scrollHeight;
+}
+
+function spawnRipple(xPct, yPct) {
+    const layer = document.getElementById('touch-ripple-layer');
+    if (!layer) return;
+    const dot = document.createElement('span');
+    dot.style.position = "absolute";
+    dot.style.left = `${xPct}%`;
+    dot.style.top = `${yPct}%`;
+    dot.style.width = "16px";
+    dot.style.height = "16px";
+    dot.style.marginLeft = "-8px";
+    dot.style.marginTop = "-8px";
+    dot.style.borderRadius = "9999px";
+    dot.style.border = "2px solid rgba(34, 211, 238, 0.9)";
+    dot.style.background = "rgba(34, 211, 238, 0.25)";
+    dot.style.transition = "transform 280ms ease-out, opacity 280ms ease-out";
+    layer.appendChild(dot);
+
+    requestAnimationFrame(() => {
+        dot.style.transform = "scale(2.1)";
+        dot.style.opacity = "0";
+    });
+    setTimeout(() => dot.remove(), 300);
 }
 
 async function sendCommand(commandObj) {
@@ -85,7 +111,7 @@ async function pollDeviceStatus() {
         }
 
         const dev = data.device;
-        if (fpsEl) fpsEl.innerText = dev.capture_running ? "LIVE" : "IDLE";
+        if (fpsEl && !dev.capture_running) fpsEl.innerText = "IDLE";
         if (telContainer) {
             telContainer.innerHTML = `
                 <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Model</span><div class="text-sm font-bold text-cyan-400 mt-1">${dev.model || "Android"} (SDK ${dev.sdk || "?"})</div></div>
@@ -104,6 +130,8 @@ async function pollDeviceStatus() {
 }
 
 const canvas = document.getElementById('stream-canvas');
+let frameInFlight = false;
+
 if (canvas) {
     const ctx = canvas.getContext('2d');
     canvas.width = 360;
@@ -115,22 +143,86 @@ if (canvas) {
     ctx.font = '12px monospace';
     ctx.fillText('Awaiting Live Screen Stream...', 75, 380);
 
-    canvas.addEventListener('mousemove', (e) => {
+    function getPctCoords(e) {
         const rect = canvas.getBoundingClientRect();
-        const x = Math.round(((e.clientX - rect.left) / rect.width) * 100);
-        const y = Math.round(((e.clientY - rect.top) / rect.height) * 100);
+        const xPct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+        const yPct = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+        return { xPct, yPct };
+    }
+
+    canvas.addEventListener('pointermove', (e) => {
+        const { xPct, yPct } = getPctCoords(e);
         const posX = document.getElementById('pos-x');
         const posY = document.getElementById('pos-y');
-        if (posX) posX.innerText = `${x}%`;
-        if (posY) posY.innerText = `${y}%`;
+        if (posX) posX.innerText = `${Math.round(xPct)}%`;
+        if (posY) posY.innerText = `${Math.round(yPct)}%`;
     });
 
-    canvas.addEventListener('click', (e) => {
-        const rect = canvas.getBoundingClientRect();
-        const xPct = ((e.clientX - rect.left) / rect.width) * 100;
-        const yPct = ((e.clientY - rect.top) / rect.height) * 100;
-        sendCommand({ type: "tap", x_pct: Number(xPct.toFixed(2)), y_pct: Number(yPct.toFixed(2)) });
+    let dragStart = null;
+    canvas.addEventListener('pointerdown', (e) => {
+        canvas.setPointerCapture(e.pointerId);
+        const { xPct, yPct } = getPctCoords(e);
+        dragStart = { xPct, yPct, time: performance.now() };
+        spawnRipple(xPct, yPct);
     });
+
+    canvas.addEventListener('pointerup', (e) => {
+        if (!dragStart) return;
+        const { xPct, yPct } = getPctCoords(e);
+        const dx = xPct - dragStart.xPct;
+        const dy = yPct - dragStart.yPct;
+        const dist = Math.hypot(dx, dy);
+        const duration = Math.round(performance.now() - dragStart.time);
+        spawnRipple(xPct, yPct);
+
+        if (dist < 2.5) {
+            sendCommand({
+                type: "tap",
+                x_pct: Number(xPct.toFixed(2)),
+                y_pct: Number(yPct.toFixed(2))
+            });
+        } else {
+            sendCommand({
+                type: "swipe",
+                x1_pct: Number(dragStart.xPct.toFixed(2)),
+                y1_pct: Number(dragStart.yPct.toFixed(2)),
+                x2_pct: Number(xPct.toFixed(2)),
+                y2_pct: Number(yPct.toFixed(2)),
+                duration_ms: Math.max(100, Math.min(duration || 220, 1200))
+            });
+        }
+        dragStart = null;
+    });
+
+    async function pollFrame() {
+        if (frameInFlight) return;
+        frameInFlight = true;
+        try {
+            const res = await fetch(`${API_BASE_URL}/api/frame/${DEVICE_ID}?t=${Date.now()}`, { cache: "no-store" });
+            if (res.status === 200) {
+                const blob = await res.blob();
+                const bitmap = await createImageBitmap(blob);
+                ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+                bitmap.close();
+
+                const now = performance.now();
+                frameTimestamps.push(now);
+                frameTimestamps = frameTimestamps.filter(t => now - t <= 2000);
+                const fpsEl = document.getElementById('fps-counter');
+                if (fpsEl) {
+                    const approxFps = Math.max(1, Math.round(frameTimestamps.length / 2));
+                    fpsEl.innerText = `${approxFps}`;
+                }
+            }
+        } catch (err) {
+            // Keep previous frame on transient network timeout
+        } finally {
+            frameInFlight = false;
+        }
+    }
+
+    pollFrame();
+    setInterval(pollFrame, 350);
 }
 
 function sendKey(keyCode) {

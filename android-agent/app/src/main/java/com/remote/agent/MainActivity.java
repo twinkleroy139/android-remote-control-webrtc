@@ -64,20 +64,33 @@ public class MainActivity extends Activity {
             if (raw != null && !raw.isEmpty() && !raw.equals("null")) {
                 handleCommandJson(raw);
             }
-        }, 0, 2, TimeUnit.SECONDS);
+        }, 0, 1, TimeUnit.SECONDS);
     }
 
     private void handleCommandJson(String raw) {
         try {
             JSONObject obj = new JSONObject(raw);
             String type = obj.optString("type", "");
+            DisplayMetrics dm = getResources().getDisplayMetrics();
+
             if ("tap".equalsIgnoreCase(type)) {
-                DisplayMetrics dm = getResources().getDisplayMetrics();
                 float xPct = (float) obj.optDouble("x_pct", 0.0);
                 float yPct = (float) obj.optDouble("y_pct", 0.0);
                 float xPx = (xPct / 100.0f) * dm.widthPixels;
                 float yPx = (yPct / 100.0f) * dm.heightPixels;
                 InputInjectorService.injectTap(xPx, yPx);
+            } else if ("swipe".equalsIgnoreCase(type)) {
+                float x1Pct = (float) obj.optDouble("x1_pct", 0.0);
+                float y1Pct = (float) obj.optDouble("y1_pct", 0.0);
+                float x2Pct = (float) obj.optDouble("x2_pct", 0.0);
+                float y2Pct = (float) obj.optDouble("y2_pct", 0.0);
+                long durationMs = obj.optLong("duration_ms", 220L);
+
+                float x1Px = (x1Pct / 100.0f) * dm.widthPixels;
+                float y1Px = (y1Pct / 100.0f) * dm.heightPixels;
+                float x2Px = (x2Pct / 100.0f) * dm.widthPixels;
+                float y2Px = (y2Pct / 100.0f) * dm.heightPixels;
+                InputInjectorService.injectSwipe(x1Px, y1Px, x2Px, y2Px, durationMs);
             } else if ("key".equalsIgnoreCase(type)) {
                 String key = obj.optString("key", "");
                 InputInjectorService.performKeyAction(key);
@@ -101,7 +114,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQUEST_MEDIA_PROJECTION && resultCode == RESULT_OK) {
+        if (requestCode == REQUEST_MEDIA_PROJECTION && resultCode == RESULT_OK && data != null) {
             Intent serviceIntent = new Intent(this, ScreenCaptureService.class);
             serviceIntent.putExtra("RESULT_CODE", resultCode);
             serviceIntent.putExtra("DATA", data);

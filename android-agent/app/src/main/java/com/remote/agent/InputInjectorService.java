@@ -35,6 +35,17 @@ public class InputInjectorService extends AccessibilityService {
         instance.dispatchGesture(builder.build(), null, null);
     }
 
+    public static void injectSwipe(float x1, float y1, float x2, float y2, long durationMs) {
+        if (instance == null) return;
+        long safeDuration = Math.max(80L, Math.min(durationMs, 1500L));
+        Path path = new Path();
+        path.moveTo(x1, y1);
+        path.lineTo(x2, y2);
+        GestureDescription.Builder builder = new GestureDescription.Builder();
+        builder.addStroke(new GestureDescription.StrokeDescription(path, 0, safeDuration));
+        instance.dispatchGesture(builder.build(), null, null);
+    }
+
     public static void performKeyAction(String key) {
         if (instance == null || key == null) return;
         switch (key.toUpperCase()) {
