@@ -20,6 +20,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.util.DisplayMetrics;
+import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -28,6 +29,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ScreenCaptureService extends Service {
+    private static final String TAG = "NexusCapture";
     private static final String CHANNEL_ID = "nexus_agent_capture";
     private static final int NOTIFICATION_ID = 2001;
     private static final String BACKEND_BASE_URL = "https://android-remote-control-webrtc.onrender.com";
@@ -42,6 +44,7 @@ public class ScreenCaptureService extends Service {
     private ExecutorService uploadExecutor;
     private BackendClient backendClient;
     private final AtomicBoolean uploading = new AtomicBoolean(false);
+    private MediaProjection.Callback projectionCallback;
 
     public static boolean isRunning() {
         return running;
@@ -78,96 +81,125 @@ public class ScreenCaptureService extends Service {
     private void startProjection(int resultCode, Intent data) {
         stopProjection();
 
-        MediaProjectionManager mgr = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-        if (mgr == null) return;
-        mediaProjection = mgr.getMediaProjection(resultCode, data);
-        if (mediaProjection == null) return;
+        try {
+            MediaProjectionManager mgr = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+            if (mgr == null) return;
+            mediaProjection = mgr.getMediaProjection(resultCode, data);
+            if (mediaProjection == null) return;
 
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        int targetWidth = 360;
-        int targetHeight = Math.max(640, (int) ((dm.heightPixels * 1.0f / dm.widthPixels) * targetWidth));
-        int densityDpi = dm.densityDpi;
+            captureThread = new HandlerThread("NexusScreenCapture");
+            captureThread.start();
+            captureHandler = new Handler(captureThread.getLooper());
 
-        captureThread = new HandlerThread("NexusScreenCapture");
-        captureThread.start();
-        captureHandler = new Handler(captureThread.getLooper());
-
-        imageReader = ImageReader.newInstance(targetWidth, targetHeight, PixelFormat.RGBA_8888, 2);
-        imageReader.setOnImageAvailableListener(reader -> {
-            Image image = null;
-            try {
-                image = reader.acquireLatestImage();
-                if (image == null) return;
-
-                if (!uploading.compareAndSet(false, true)) {
-                    return;
-                }
-
-                Image.Plane plane = image.getPlanes()[0];
-                ByteBuffer buffer = plane.getBuffer();
-                int pixelStride = plane.getPixelStride();
-                int rowStride = plane.getRowStride();
-                int rowPadding = rowStride - pixelStride * targetWidth;
-
-                Bitmap rawBitmap = Bitmap.createBitmap(
-                        targetWidth + rowPadding / pixelStride,
-                        targetHeight,
-                        Bitmap.Config.ARGB_8888
-                );
-                rawBitmap.copyPixelsFromBuffer(buffer);
-                Bitmap cropped = Bitmap.createBitmap(rawBitmap, 0, 0, targetWidth, targetHeight);
-                if (cropped != rawBitmap) {
-                    rawBitmap.recycle();
-                }
-
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                cropped.compress(Bitmap.CompressFormat.JPEG, 55, baos);
-                cropped.recycle();
-                byte[] jpegBytes = baos.toByteArray();
-
-                uploadExecutor.submit(() -> {
-                    try {
-                        backendClient.uploadFrame(jpegBytes);
-                    } finally {
-                        uploading.set(false);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                projectionCallback = new MediaProjection.Callback() {
+                    @Override
+                    public void onStop() {
+                        stopProjection();
                     }
-                });
-            } catch (Exception ignored) {
-                uploading.set(false);
-            } finally {
-                if (image != null) {
-                    image.close();
-                }
+                };
+                mediaProjection.registerCallback(projectionCallback, captureHandler);
             }
-        }, captureHandler);
 
-        virtualDisplay = mediaProjection.createVirtualDisplay(
-                "NexusVirtualDisplay",
-                targetWidth,
-                targetHeight,
-                densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                imageReader.getSurface(),
-                null,
-                captureHandler
-        );
+            DisplayMetrics dm = getResources().getDisplayMetrics();
+            final int targetWidth = 360;
+            final int targetHeight = Math.max(640, (int) ((dm.heightPixels * 1.0f / Math.max(1, dm.widthPixels)) * targetWidth));
+            int densityDpi = dm.densityDpi;
+
+            imageReader = ImageReader.newInstance(targetWidth, targetHeight, PixelFormat.RGBA_8888, 2);
+            imageReader.setOnImageAvailableListener(reader -> {
+                Image image = null;
+                try {
+                    image = reader.acquireLatestImage();
+                    if (image == null) return;
+
+                    if (!uploading.compareAndSet(false, true)) {
+                        return;
+                    }
+
+                    Image.Plane[] planes = image.getPlanes();
+                    if (planes == null || planes.length == 0) {
+                        uploading.set(false);
+                        return;
+                    }
+
+                    Image.Plane plane = planes[0];
+                    ByteBuffer buffer = plane.getBuffer();
+                    buffer.rewind();
+
+                    int pixelStride = plane.getPixelStride();
+                    int rowStride = plane.getRowStride();
+                    int rowPadding = Math.max(0, rowStride - pixelStride * targetWidth);
+                    int paddedWidth = targetWidth + (pixelStride > 0 ? rowPadding / pixelStride : 0);
+
+                    Bitmap rawBitmap = Bitmap.createBitmap(paddedWidth, targetHeight, Bitmap.Config.ARGB_8888);
+                    rawBitmap.copyPixelsFromBuffer(buffer);
+
+                    Bitmap cropped = Bitmap.createBitmap(rawBitmap, 0, 0, targetWidth, targetHeight);
+                    if (cropped != rawBitmap) {
+                        rawBitmap.recycle();
+                    }
+
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    cropped.compress(Bitmap.CompressFormat.JPEG, 55, baos);
+                    cropped.recycle();
+                    final byte[] jpegBytes = baos.toByteArray();
+
+                    uploadExecutor.submit(() -> {
+                        try {
+                            boolean ok = backendClient.uploadFrame(jpegBytes);
+                            Log.d(TAG, "Frame uploaded: " + ok + " (" + jpegBytes.length + " bytes)");
+                        } catch (Exception ex) {
+                            Log.e(TAG, "Upload error", ex);
+                        } finally {
+                            uploading.set(false);
+                        }
+                    });
+                } catch (Throwable t) {
+                    Log.e(TAG, "Frame capture error", t);
+                    uploading.set(false);
+                } finally {
+                    if (image != null) {
+                        image.close();
+                    }
+                }
+            }, captureHandler);
+
+            virtualDisplay = mediaProjection.createVirtualDisplay(
+                    "NexusVirtualDisplay",
+                    targetWidth,
+                    targetHeight,
+                    densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    imageReader.getSurface(),
+                    null,
+                    captureHandler
+            );
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to start projection", t);
+        }
     }
 
     private void stopProjection() {
         if (virtualDisplay != null) {
-            virtualDisplay.release();
+            try { virtualDisplay.release(); } catch (Exception ignored) {}
             virtualDisplay = null;
         }
         if (imageReader != null) {
-            imageReader.close();
+            try { imageReader.close(); } catch (Exception ignored) {}
             imageReader = null;
         }
         if (mediaProjection != null) {
-            mediaProjection.stop();
+            try {
+                if (projectionCallback != null) {
+                    mediaProjection.unregisterCallback(projectionCallback);
+                }
+                mediaProjection.stop();
+            } catch (Exception ignored) {}
             mediaProjection = null;
         }
         if (captureThread != null) {
-            captureThread.quitSafely();
+            try { captureThread.quitSafely(); } catch (Exception ignored) {}
             captureThread = null;
         }
     }
