@@ -273,3 +273,7 @@ function executeShellCommand() {
 applyTouchButtonState();
 pollDeviceStatus();
 setInterval(pollDeviceStatus, 3000);
+function uploadFile() {
+    appendLogLine("[FILES] File upload bridge not yet enabled on Android agent.", "text-amber-400");
+    switchTab('terminal');
+}
