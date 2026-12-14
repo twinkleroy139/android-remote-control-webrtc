@@ -26,8 +26,6 @@
    class="px-3 py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold text-xs transition">
   Download APK
                 </a>
-
-
             </div>
             <div class="flex items-center space-x-2">
                 <span class="text-slate-500">STATUS:</span>
@@ -54,12 +52,20 @@
                 <div class="absolute top-3 left-3 bg-slate-950/80 backdrop-blur px-2.5 py-1 rounded border border-slate-800 text-[10px] text-slate-400 font-mono flex items-center gap-2 pointer-events-none">
                     <span>X: <span id="pos-x" class="text-cyan-400">0%</span></span>
                     <span>Y: <span id="pos-y" class="text-cyan-400">0%</span></span>
-                    <span class="border-l border-slate-700 pl-2">FPS: <span id="fps-counter" class="text-emerald-400">60</span></span>
+                    <span class="border-l border-slate-700 pl-2">FPS: <span id="fps-counter" class="text-emerald-400">0</span></span>
                 </div>
             </div>
 
+            <!-- Touch Control Toggle Bar -->
+            <div class="w-full max-w-[360px] flex items-center justify-between mt-3 px-3 py-2 bg-slate-950/80 border border-slate-800 rounded-lg text-xs">
+                <span class="text-slate-400">Screen Touch Input:</span>
+                <button id="touch-toggle-btn" type="button" onclick="toggleTouchControl()" class="px-3 py-1 rounded font-bold bg-emerald-950 text-emerald-400 border border-emerald-700 hover:bg-emerald-900 transition">
+                    TOUCH: ON
+                </button>
+            </div>
+
             <!-- Soft Navigation Keypad -->
-            <div class="w-full max-w-[360px] grid grid-cols-6 gap-2 mt-4">
+            <div class="w-full max-w-[360px] grid grid-cols-6 gap-2 mt-3">
                 <button onclick="sendKey('BACK')" class="flex flex-col items-center justify-center py-2 bg-slate-800/60 hover:bg-slate-800 border border-slate-700/50 rounded-lg text-slate-300 hover:text-cyan-400 transition">
                     <i data-lucide="chevron-left" class="w-4 h-4"></i>
                     <span class="text-[10px] mt-1">Back</span>
@@ -131,26 +137,8 @@
                                 </tr>
                             </thead>
                             <tbody id="file-list-body" class="divide-y divide-slate-800/50">
-                                <tr class="hover:bg-slate-800/30">
-                                    <td class="p-3 flex items-center gap-2 text-slate-200">
-                                        <i data-lucide="folder-archive" class="w-4 h-4 text-amber-400"></i> Backups
-                                    </td>
-                                    <td class="p-3 text-slate-400">--</td>
-                                    <td class="p-3 text-slate-400">drwxrwx---</td>
-                                    <td class="p-3 text-right">
-                                        <button class="text-cyan-400 hover:underline">Open</button>
-                                    </td>
-                                </tr>
-                                <tr class="hover:bg-slate-800/30">
-                                    <td class="p-3 flex items-center gap-2 text-slate-200">
-                                        <i data-lucide="file-text" class="w-4 h-4 text-cyan-400"></i> system_dump.log
-                                    </td>
-                                    <td class="p-3 text-slate-400">1.4 MB</td>
-                                    <td class="p-3 text-slate-400">-rw-rw----</td>
-                                    <td class="p-3 text-right space-x-2">
-                                        <button class="text-cyan-400 hover:underline">Download</button>
-                                        <button class="text-red-400 hover:underline">Delete</button>
-                                    </td>
+                                <tr>
+                                    <td colspan="4" class="p-4 text-center text-slate-500">Checking live device file stream...</td>
                                 </tr>
                             </tbody>
                         </table>
@@ -161,20 +149,20 @@
                 <div id="panel-telemetry" class="hidden space-y-4">
                     <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
                         <div class="bg-slate-950 p-3 rounded-lg border border-slate-800">
-                            <span class="text-[10px] text-slate-500 uppercase">CPU Usage</span>
-                            <div class="text-lg font-bold text-cyan-400 mt-1">14.2%</div>
+                            <span class="text-[10px] text-slate-500 uppercase">Device</span>
+                            <div class="text-sm font-bold text-slate-400 mt-1">Connecting...</div>
                         </div>
                         <div class="bg-slate-950 p-3 rounded-lg border border-slate-800">
-                            <span class="text-[10px] text-slate-500 uppercase">RAM Usage</span>
-                            <div class="text-lg font-bold text-emerald-400 mt-1">3.1 / 8.0 GB</div>
+                            <span class="text-[10px] text-slate-500 uppercase">Accessibility</span>
+                            <div class="text-sm font-bold text-slate-400 mt-1">N/A</div>
                         </div>
                         <div class="bg-slate-950 p-3 rounded-lg border border-slate-800">
-                            <span class="text-[10px] text-slate-500 uppercase">Battery</span>
-                            <div class="text-lg font-bold text-amber-400 mt-1">88% ⚡</div>
+                            <span class="text-[10px] text-slate-500 uppercase">Capture</span>
+                            <div class="text-sm font-bold text-slate-400 mt-1">N/A</div>
                         </div>
                         <div class="bg-slate-950 p-3 rounded-lg border border-slate-800">
-                            <span class="text-[10px] text-slate-500 uppercase">Bitrate</span>
-                            <div class="text-lg font-bold text-cyan-400 mt-1">2.4 Mbps</div>
+                            <span class="text-[10px] text-slate-500 uppercase">Last Seen</span>
+                            <div class="text-xs font-bold text-slate-400 mt-1">--</div>
                         </div>
                     </div>
                 </div>

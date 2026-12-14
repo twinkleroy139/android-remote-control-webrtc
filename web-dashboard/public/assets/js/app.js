@@ -2,6 +2,34 @@ const API_BASE_URL = "https://android-remote-control-webrtc.onrender.com";
 const DEVICE_ID = "ANDROID_AGENT_01";
 
 let frameTimestamps = [];
+let touchEnabled = true;
+
+function applyTouchButtonState() {
+    const btn = document.getElementById('touch-toggle-btn');
+    const canvasEl = document.getElementById('stream-canvas');
+    if (btn) {
+        if (touchEnabled) {
+            btn.textContent = "TOUCH: ON";
+            btn.className = "px-3 py-1 rounded font-bold bg-emerald-950 text-emerald-400 border border-emerald-700 hover:bg-emerald-900 transition";
+        } else {
+            btn.textContent = "TOUCH: OFF";
+            btn.className = "px-3 py-1 rounded font-bold bg-rose-950 text-rose-400 border border-rose-700 hover:bg-rose-900 transition";
+        }
+    }
+    if (canvasEl) {
+        canvasEl.classList.toggle('cursor-crosshair', touchEnabled);
+        canvasEl.classList.toggle('cursor-not-allowed', !touchEnabled);
+    }
+}
+
+function toggleTouchControl() {
+    touchEnabled = !touchEnabled;
+    applyTouchButtonState();
+    appendLogLine(
+        touchEnabled ? "[TOUCH] Canvas touch & swipe enabled." : "[TOUCH] Canvas touch & swipe locked (view-only).",
+        touchEnabled ? "text-emerald-400" : "text-amber-400"
+    );
+}
 
 function switchTab(tabName) {
     ['files', 'telemetry', 'terminal', 'config'].forEach(tab => {
@@ -105,7 +133,7 @@ async function pollDeviceStatus() {
                 `;
             }
             if (fileBody) {
-                fileBody.innerHTML = '<tr><td colspan="4" class="p-4 text-center text-slate-500">No live device file stream connected.</td></tr>';
+                fileBody.innerHTML = '<tr><td colspan="4" class="p-4 text-center text-slate-500">Device offline. Connect Nexus Agent to inspect storage.</td></tr>';
             }
             return;
         }
@@ -120,12 +148,15 @@ async function pollDeviceStatus() {
                 <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Last Heartbeat</span><div class="text-xs font-bold text-cyan-400 mt-1">${new Date(dev.last_seen).toLocaleTimeString()}</div></div>
             `;
         }
-        if (fileBody && fileBody.innerText.includes("No live device file stream")) {
-            fileBody.innerHTML = '<tr><td colspan="4" class="p-4 text-center text-slate-500">Device online. File listing bridge pending.</td></tr>';
+        if (fileBody) {
+            fileBody.innerHTML = '<tr><td colspan="4" class="p-4 text-center text-slate-400">Device online. Live storage directory bridge not yet enabled on agent.</td></tr>';
         }
     } catch (err) {
         setConnectionBadge(false);
         if (fpsEl) fpsEl.innerText = "0";
+        if (fileBody) {
+            fileBody.innerHTML = '<tr><td colspan="4" class="p-4 text-center text-slate-500">Unable to reach backend file bridge.</td></tr>';
+        }
     }
 }
 
@@ -160,6 +191,7 @@ if (canvas) {
 
     let dragStart = null;
     canvas.addEventListener('pointerdown', (e) => {
+        if (!touchEnabled) return;
         canvas.setPointerCapture(e.pointerId);
         const { xPct, yPct } = getPctCoords(e);
         dragStart = { xPct, yPct, time: performance.now() };
@@ -167,7 +199,7 @@ if (canvas) {
     });
 
     canvas.addEventListener('pointerup', (e) => {
-        if (!dragStart) return;
+        if (!touchEnabled || !dragStart) return;
         const { xPct, yPct } = getPctCoords(e);
         const dx = xPct - dragStart.xPct;
         const dy = yPct - dragStart.yPct;
@@ -238,5 +270,6 @@ function executeShellCommand() {
     input.value = '';
 }
 
+applyTouchButtonState();
 pollDeviceStatus();
 setInterval(pollDeviceStatus, 3000);
