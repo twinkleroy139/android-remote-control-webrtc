@@ -5,5 +5,5 @@
     android:accessibilityFlags="flagDefault|flagRetrieveInteractiveWindows"
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
-    android:description="Nexus Agent remote input service"
+    android:description="@string/nexus_accessibility_desc"
     android:notificationTimeout="100" />
