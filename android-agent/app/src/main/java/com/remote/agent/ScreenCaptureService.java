@@ -54,6 +54,7 @@ public class ScreenCaptureService extends Service {
     public void onCreate() {
         super.onCreate();
         backendClient = new BackendClient(BACKEND_BASE_URL, DEVICE_ID);
+        backendClient.connectWebSocket();
         uploadExecutor = Executors.newSingleThreadExecutor();
         ensureNotificationChannel();
     }
@@ -61,6 +62,9 @@ public class ScreenCaptureService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         running = true;
+        if (backendClient != null) {
+            backendClient.connectWebSocket();
+        }
         Notification notification = buildNotification();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
@@ -147,6 +151,7 @@ public class ScreenCaptureService extends Service {
 
                     uploadExecutor.submit(() -> {
                         try {
+                            backendClient.connectWebSocket();
                             boolean ok = backendClient.uploadFrame(jpegBytes);
                             Log.d(TAG, "Frame uploaded: " + ok + " (" + jpegBytes.length + " bytes)");
                         } catch (Exception ex) {
@@ -208,6 +213,9 @@ public class ScreenCaptureService extends Service {
     public void onDestroy() {
         running = false;
         stopProjection();
+        if (backendClient != null) {
+            backendClient.closeWebSocket();
+        }
         if (uploadExecutor != null) {
             uploadExecutor.shutdownNow();
         }

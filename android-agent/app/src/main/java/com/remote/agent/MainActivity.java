@@ -32,6 +32,21 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         backendClient = new BackendClient(BACKEND_BASE_URL, DEVICE_ID);
+        backendClient.setCommandListener(raw -> {
+            try {
+                JSONObject envelope = new JSONObject(raw);
+                if ("command".equalsIgnoreCase(envelope.optString("type", "")) && envelope.has("command")) {
+                    JSONObject cmdObj = envelope.optJSONObject("command");
+                    if (cmdObj != null) {
+                        handleCommandJson(cmdObj.toString());
+                        return;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            handleCommandJson(raw);
+        });
+
         requestRuntimePermissionsIfNeeded();
         startAgentLoop();
 
@@ -56,13 +71,16 @@ public class MainActivity extends Activity {
         if (scheduler != null && !scheduler.isShutdown()) return;
         scheduler = Executors.newSingleThreadScheduledExecutor();
         scheduler.scheduleAtFixedRate(() -> {
+            backendClient.connectWebSocket();
             boolean accReady = InputInjectorService.getInstance() != null;
             boolean capReady = ScreenCaptureService.isRunning();
             backendClient.sendHeartbeat(accReady, capReady);
 
-            String raw = backendClient.fetchNextCommand();
-            if (raw != null && !raw.isEmpty() && !raw.equals("null")) {
-                handleCommandJson(raw);
+            if (!backendClient.isWsConnected()) {
+                String raw = backendClient.fetchNextCommand();
+                if (raw != null && !raw.isEmpty() && !raw.equals("null")) {
+                    handleCommandJson(raw);
+                }
             }
         }, 0, 1, TimeUnit.SECONDS);
     }
@@ -130,6 +148,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        if (backendClient != null) {
+            backendClient.closeWebSocket();
+        }
         if (scheduler != null) {
             scheduler.shutdownNow();
         }
