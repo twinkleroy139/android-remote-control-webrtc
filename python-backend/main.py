@@ -51,8 +51,9 @@ def get_device_status(device_id: str):
 
 
 @app.post("/api/command")
-def post_command(req: CommandPayload):
+async def post_command(req: CommandPayload):
     engine.enqueue_command(req.device_id, req.command)
+    await engine.push_commands_to_device(req.device_id)
     return {"queued": True, "device_id": req.device_id}
 
 
@@ -66,6 +67,7 @@ async def post_frame(device_id: str, request: Request):
     body = await request.body()
     if body:
         engine.store_frame(device_id, body)
+        await engine._broadcast_frame(device_id, body)
     return {"ok": True, "bytes": len(body)}
 
 
@@ -84,6 +86,16 @@ def get_frame(device_id: str):
     )
 
 
+@app.websocket("/ws/device/{device_id}")
+async def websocket_device(websocket: WebSocket, device_id: str):
+    await engine.handle_device_ws(websocket, device_id)
+
+
+@app.websocket("/ws/viewer/{device_id}")
+async def websocket_viewer(websocket: WebSocket, device_id: str):
+    await engine.handle_viewer_ws(websocket, device_id)
+
+
 @app.websocket("/ws/signal/{device_id}")
 async def websocket_signaling(websocket: WebSocket, device_id: str):
-    await engine.handle_connection(websocket, device_id)
+    await engine.handle_viewer_ws(websocket, device_id)

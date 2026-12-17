@@ -1,8 +1,19 @@
 const API_BASE_URL = "https://android-remote-control-webrtc.onrender.com";
-const DEVICE_ID = "ANDROID_AGENT_01";
+const WS_BASE_URL = API_BASE_URL.replace(/^http/, "ws");
+const urlParams = new URLSearchParams(window.location.search);
+const DEVICE_ID = (urlParams.get("device") || "ANDROID_AGENT_01").trim();
+const ACTIVE_USER = (urlParams.get("user") || "").trim();
+
+const deviceBadge = document.getElementById("device-id-badge");
+if (deviceBadge) {
+    deviceBadge.innerText = ACTIVE_USER ? `${DEVICE_ID} (${ACTIVE_USER})` : DEVICE_ID;
+}
 
 let frameTimestamps = [];
 let touchEnabled = true;
+let viewerWs = null;
+let wsConnected = false;
+let reconnectTimer = null;
 
 function applyTouchButtonState() {
     const btn = document.getElementById('touch-toggle-btn');
@@ -94,7 +105,58 @@ function spawnRipple(xPct, yPct) {
     setTimeout(() => dot.remove(), 300);
 }
 
+function renderDeviceStatusData(data) {
+    const fpsEl = document.getElementById('fps-counter');
+    const telContainer = document.querySelector('#panel-telemetry .grid');
+    const fileBody = document.getElementById('file-list-body');
+    const isOnline = Boolean(data && data.online && data.device);
+    setConnectionBadge(isOnline);
+
+    if (!isOnline) {
+        if (fpsEl) fpsEl.innerText = "0";
+        if (telContainer) {
+            telContainer.innerHTML = `
+                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Device</span><div class="text-sm font-bold text-slate-400 mt-1">Disconnected</div></div>
+                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Accessibility</span><div class="text-sm font-bold text-slate-400 mt-1">N/A</div></div>
+                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Capture</span><div class="text-sm font-bold text-slate-400 mt-1">N/A</div></div>
+                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Last Seen</span><div class="text-xs font-bold text-slate-400 mt-1">Never</div></div>
+            `;
+        }
+        if (fileBody) {
+            fileBody.innerHTML = '<tr><td colspan="4" class="p-4 text-center text-slate-500">Device offline. Connect Nexus Agent to inspect storage.</td></tr>';
+        }
+        return;
+    }
+
+    const dev = data.device;
+    if (fpsEl && !dev.capture_running) fpsEl.innerText = "IDLE";
+    if (telContainer) {
+        telContainer.innerHTML = `
+            <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Model</span><div class="text-sm font-bold text-cyan-400 mt-1">${dev.model || "Android"} (SDK ${dev.sdk || "?"})</div></div>
+            <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Accessibility</span><div class="text-sm font-bold ${dev.accessibility_enabled ? "text-emerald-400" : "text-amber-400"} mt-1">${dev.accessibility_enabled ? "ACTIVE" : "OFF"}</div></div>
+            <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Screen Capture</span><div class="text-sm font-bold ${dev.capture_running ? "text-emerald-400" : "text-slate-400"} mt-1">${dev.capture_running ? "RUNNING" : "STOPPED"}</div></div>
+            <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Last Heartbeat</span><div class="text-xs font-bold text-cyan-400 mt-1">${dev.last_seen ? new Date(dev.last_seen).toLocaleTimeString() : "--"}</div></div>
+        `;
+    }
+    if (fileBody) {
+        fileBody.innerHTML = '<tr><td colspan="4" class="p-4 text-center text-slate-400">Device online. Live storage directory bridge not yet enabled on agent.</td></tr>';
+    }
+}
+
 async function sendCommand(commandObj) {
+    if (viewerWs && viewerWs.readyState === WebSocket.OPEN) {
+        try {
+            viewerWs.send(JSON.stringify({
+                type: "command",
+                device_id: DEVICE_ID,
+                command: commandObj
+            }));
+            return;
+        } catch (e) {
+            // Fall back to HTTP POST below
+        }
+    }
+
     try {
         const res = await fetch(`${API_BASE_URL}/api/command`, {
             method: "POST",
@@ -112,45 +174,13 @@ async function sendCommand(commandObj) {
 }
 
 async function pollDeviceStatus() {
+    if (wsConnected) return;
     const fpsEl = document.getElementById('fps-counter');
-    const telContainer = document.querySelector('#panel-telemetry .grid');
     const fileBody = document.getElementById('file-list-body');
-
     try {
         const res = await fetch(`${API_BASE_URL}/api/devices/${DEVICE_ID}`, { cache: "no-store" });
         const data = await res.json();
-        const isOnline = Boolean(data.online && data.device);
-        setConnectionBadge(isOnline);
-
-        if (!isOnline) {
-            if (fpsEl) fpsEl.innerText = "0";
-            if (telContainer) {
-                telContainer.innerHTML = `
-                    <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Device</span><div class="text-sm font-bold text-slate-400 mt-1">Disconnected</div></div>
-                    <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Accessibility</span><div class="text-sm font-bold text-slate-400 mt-1">N/A</div></div>
-                    <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Capture</span><div class="text-sm font-bold text-slate-400 mt-1">N/A</div></div>
-                    <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Last Seen</span><div class="text-xs font-bold text-slate-400 mt-1">Never</div></div>
-                `;
-            }
-            if (fileBody) {
-                fileBody.innerHTML = '<tr><td colspan="4" class="p-4 text-center text-slate-500">Device offline. Connect Nexus Agent to inspect storage.</td></tr>';
-            }
-            return;
-        }
-
-        const dev = data.device;
-        if (fpsEl && !dev.capture_running) fpsEl.innerText = "IDLE";
-        if (telContainer) {
-            telContainer.innerHTML = `
-                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Model</span><div class="text-sm font-bold text-cyan-400 mt-1">${dev.model || "Android"} (SDK ${dev.sdk || "?"})</div></div>
-                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Accessibility</span><div class="text-sm font-bold ${dev.accessibility_enabled ? "text-emerald-400" : "text-amber-400"} mt-1">${dev.accessibility_enabled ? "ACTIVE" : "OFF"}</div></div>
-                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Screen Capture</span><div class="text-sm font-bold ${dev.capture_running ? "text-emerald-400" : "text-slate-400"} mt-1">${dev.capture_running ? "RUNNING" : "STOPPED"}</div></div>
-                <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Last Heartbeat</span><div class="text-xs font-bold text-cyan-400 mt-1">${new Date(dev.last_seen).toLocaleTimeString()}</div></div>
-            `;
-        }
-        if (fileBody) {
-            fileBody.innerHTML = '<tr><td colspan="4" class="p-4 text-center text-slate-400">Device online. Live storage directory bridge not yet enabled on agent.</td></tr>';
-        }
+        renderDeviceStatusData(data);
     } catch (err) {
         setConnectionBadge(false);
         if (fpsEl) fpsEl.innerText = "0";
@@ -162,6 +192,31 @@ async function pollDeviceStatus() {
 
 const canvas = document.getElementById('stream-canvas');
 let frameInFlight = false;
+let frameDrawing = false;
+
+async function drawFrameBlob(blob) {
+    if (!canvas || !blob || frameDrawing) return;
+    frameDrawing = true;
+    try {
+        const ctx = canvas.getContext('2d');
+        const bitmap = await createImageBitmap(blob);
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        bitmap.close();
+
+        const now = performance.now();
+        frameTimestamps.push(now);
+        frameTimestamps = frameTimestamps.filter(t => now - t <= 2000);
+        const fpsEl = document.getElementById('fps-counter');
+        if (fpsEl) {
+            const approxFps = Math.max(1, Math.round(frameTimestamps.length / 2));
+            fpsEl.innerText = `${approxFps}`;
+        }
+    } catch (e) {
+        // Ignore decode hiccup on partial frame
+    } finally {
+        frameDrawing = false;
+    }
+}
 
 if (canvas) {
     const ctx = canvas.getContext('2d');
@@ -227,24 +282,13 @@ if (canvas) {
     });
 
     async function pollFrame() {
-        if (frameInFlight) return;
+        if (wsConnected || frameInFlight) return;
         frameInFlight = true;
         try {
             const res = await fetch(`${API_BASE_URL}/api/frame/${DEVICE_ID}?t=${Date.now()}`, { cache: "no-store" });
             if (res.status === 200) {
                 const blob = await res.blob();
-                const bitmap = await createImageBitmap(blob);
-                ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-                bitmap.close();
-
-                const now = performance.now();
-                frameTimestamps.push(now);
-                frameTimestamps = frameTimestamps.filter(t => now - t <= 2000);
-                const fpsEl = document.getElementById('fps-counter');
-                if (fpsEl) {
-                    const approxFps = Math.max(1, Math.round(frameTimestamps.length / 2));
-                    fpsEl.innerText = `${approxFps}`;
-                }
+                await drawFrameBlob(blob);
             }
         } catch (err) {
             // Keep previous frame on transient network timeout
@@ -254,7 +298,55 @@ if (canvas) {
     }
 
     pollFrame();
-    setInterval(pollFrame, 350);
+    setInterval(pollFrame, 450);
+}
+
+function connectViewerWebSocket() {
+    if (viewerWs && (viewerWs.readyState === WebSocket.OPEN || viewerWs.readyState === WebSocket.CONNECTING)) {
+        return;
+    }
+    try {
+        viewerWs = new WebSocket(`${WS_BASE_URL}/ws/viewer/${encodeURIComponent(DEVICE_ID)}`);
+        viewerWs.binaryType = "blob";
+
+        viewerWs.onopen = () => {
+            wsConnected = true;
+            appendLogLine(`[WS] Live viewer connected for ${DEVICE_ID}`, "text-emerald-400");
+        };
+
+        viewerWs.onmessage = async (event) => {
+            if (event.data instanceof Blob) {
+                await drawFrameBlob(event.data);
+                return;
+            }
+            try {
+                const msg = JSON.parse(event.data);
+                if (msg.type === "status") {
+                    renderDeviceStatusData(msg);
+                } else if (msg.type === "cmd_ack") {
+                    appendLogLine(`[CMD QUEUED] ${JSON.stringify(msg.command)} -> ok=true`, "text-cyan-400");
+                }
+            } catch (e) {
+                // Ignore non-JSON message
+            }
+        };
+
+        viewerWs.onclose = () => {
+            wsConnected = false;
+            if (!reconnectTimer) {
+                reconnectTimer = setTimeout(() => {
+                    reconnectTimer = null;
+                    connectViewerWebSocket();
+                }, 2000);
+            }
+        };
+
+        viewerWs.onerror = () => {
+            wsConnected = false;
+        };
+    } catch (e) {
+        wsConnected = false;
+    }
 }
 
 function sendKey(keyCode) {
@@ -271,6 +363,7 @@ function executeShellCommand() {
 }
 
 applyTouchButtonState();
+connectViewerWebSocket();
 pollDeviceStatus();
 setInterval(pollDeviceStatus, 3000);
 function uploadFile() {
