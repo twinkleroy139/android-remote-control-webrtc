@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Nexus Remote — Account Access</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex items-center justify-center p-4 font-mono">
+    <div class="w-full max-w-md bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-5">
+        <div class="text-center space-y-1">
+            <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-950/80 border border-cyan-800 text-cyan-400 text-xs font-bold">
+                NEXUS-REMOTE ACCESS
+            </div>
+            <h1 class="text-xl font-bold text-slate-100 pt-1">Authenticate Session</h1>
+            <p class="text-xs text-slate-400">Sign in or create a per-user workspace with Gmail</p>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2 bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs">
+            <button id="mode-login-btn" type="button" onclick="setAuthMode('login')"
+                    class="py-2 rounded-md font-bold bg-cyan-500 text-slate-950 transition">
+                Sign In
+            </button>
+            <button id="mode-signup-btn" type="button" onclick="setAuthMode('signup')"
+                    class="py-2 rounded-md font-semibold text-slate-400 hover:text-slate-200 transition">
+                Create Account
+            </button>
+        </div>
+
+        <div id="auth-error" class="hidden p-3 rounded-lg bg-rose-950/70 border border-rose-800 text-rose-300 text-xs"></div>
+
+        <form id="auth-form" onsubmit="handleAuthSubmit(event)" class="space-y-4 text-xs">
+            <div class="space-y-1.5">
+                <label class="block text-slate-400 uppercase">Gmail Address</label>
+                <input id="auth-email" type="email" required placeholder="yourname@gmail.com"
+                       class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2.5 text-slate-100 focus:outline-none focus:border-cyan-400">
+            </div>
+
+            <div class="space-y-1.5">
+                <label class="block text-slate-400 uppercase">Password</label>
+                <input id="auth-password" type="password" required minlength="6" placeholder="Minimum 6 characters"
+                       class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2.5 text-slate-100 focus:outline-none focus:border-cyan-400">
+            </div>
+
+            <div id="signup-device-wrap" class="hidden space-y-1.5">
+                <label class="block text-slate-400 uppercase">First Device ID</label>
+                <input id="auth-device" type="text" value="phone_1" placeholder="e.g. phone_1"
+                       class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2.5 text-slate-100 focus:outline-none focus:border-cyan-400">
+            </div>
+
+            <button id="auth-submit-btn" type="submit"
+                    class="w-full py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition">
+                Initialize Session
+            </button>
+        </form>
+
+        <div class="pt-2 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
+            <a href="index.html" class="hover:text-cyan-400 transition">Continue as Guest</a>
+            <a href="https://github.com/twinkleroy139/android-remote-control-webrtc/releases/download/v0.1.0-alpha/app-debug.apk"
+               download class="text-cyan-400 hover:underline">
+                Download APK
+            </a>
+        </div>
+    </div>
+
+    <script>
+        const DB_URL = "https://android-remote-control-history-default-rtdb.firebaseio.com";
+        let authMode = "login";
+
+        function gmailKey(email) {
+            return email.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+        }
+
+        async function hashPassword(text) {
+            const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+            return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
+        }
+
+        function setAuthMode(mode) {
+            authMode = mode;
+            const loginBtn = document.getElementById("mode-login-btn");
+            const signupBtn = document.getElementById("mode-signup-btn");
+            const deviceWrap = document.getElementById("signup-device-wrap");
+            const submitBtn = document.getElementById("auth-submit-btn");
+            const errBox = document.getElementById("auth-error");
+
+            errBox.classList.add("hidden");
+            if (mode === "login") {
+                loginBtn.className = "py-2 rounded-md font-bold bg-cyan-500 text-slate-950 transition";
+                signupBtn.className = "py-2 rounded-md font-semibold text-slate-400 hover:text-slate-200 transition";
+                deviceWrap.classList.add("hidden");
+                submitBtn.innerText = "Initialize Session";
+            } else {
+                signupBtn.className = "py-2 rounded-md font-bold bg-cyan-500 text-slate-950 transition";
+                loginBtn.className = "py-2 rounded-md font-semibold text-slate-400 hover:text-slate-200 transition";
+                deviceWrap.classList.remove("hidden");
+                submitBtn.innerText = "Create Account & Workspace";
+            }
+        }
+
+        function showAuthError(msg) {
+            const errBox = document.getElementById("auth-error");
+            errBox.innerText = msg;
+            errBox.classList.remove("hidden");
+        }
+
+        async function handleAuthSubmit(e) {
+            e.preventDefault();
+            const email = document.getElementById("auth-email").value.trim().toLowerCase();
+            const password = document.getElementById("auth-password").value;
+            const firstDevice = (document.getElementById("auth-device").value || "phone_1").trim() || "phone_1";
+
+            if (!email.endsWith("@gmail.com")) {
+                showAuthError("Please enter a valid @gmail.com address.");
+                return;
+            }
+
+            const key = gmailKey(email);
+            const passHash = await hashPassword(password);
+
+            try {
+                const res = await fetch(`${DB_URL}/users/${key}.json`);
+                const existing = await res.json();
+
+                if (authMode === "signup") {
+                    if (existing && existing.auth && existing.auth.password_hash) {
+                        showAuthError("Account already exists for this Gmail. Switch to Sign In.");
+                        return;
+                    }
+                    await fetch(`${DB_URL}/users/${key}/auth.json`, {
+                        method: "PUT",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            email,
+                            password_hash: passHash,
+                            created_at: new Date().toISOString()
+                        })
+                    });
+                    await fetch(`${DB_URL}/users/${key}/devices/${encodeURIComponent(firstDevice)}.json`, {
+                        method: "PUT",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            device_id: firstDevice,
+                            owner_gmail: email,
+                            label: firstDevice,
+                            created_at: new Date().toISOString()
+                        })
+                    });
+                    localStorage.setItem("nexus_gmail_user", email);
+                    localStorage.setItem("nexus_device_id", firstDevice);
+                    window.location.href = `index.html?user=${encodeURIComponent(email)}&device=${encodeURIComponent(firstDevice)}`;
+                } else {
+                    if (!existing || !existing.auth || existing.auth.password_hash !== passHash) {
+                        showAuthError("Invalid Gmail or password. If new, click Create Account.");
+                        return;
+                    }
+                    const devicesObj = existing.devices && typeof existing.devices === "object" ? existing.devices : {};
+                    const savedDev = localStorage.getItem("nexus_device_id");
+                    const defaultDev = (savedDev && devicesObj[savedDev])
+                        ? savedDev
+                        : (Object.keys(devicesObj)[0] || "ANDROID_AGENT_01");
+
+                    localStorage.setItem("nexus_gmail_user", email);
+                    localStorage.setItem("nexus_device_id", defaultDev);
+                    window.location.href = `index.html?user=${encodeURIComponent(email)}&device=${encodeURIComponent(defaultDev)}`;
+                }
+            } catch (err) {
+                showAuthError("Unable to reach account database: " + err.message);
+            }
+        }
+    </script>
+</body>
+</html>

@@ -1,9 +1,10 @@
 const API_BASE_URL = "https://android-remote-control-webrtc.onrender.com";
 const WS_BASE_URL = API_BASE_URL.replace(/^http/, "ws");
+const FIREBASE_DB_URL = "https://android-remote-control-history-default-rtdb.firebaseio.com";
 const urlParams = new URLSearchParams(window.location.search);
 
 let DEVICE_ID = (urlParams.get("device") || localStorage.getItem("nexus_device_id") || "ANDROID_AGENT_01").trim();
-let ACTIVE_USER = (urlParams.get("user") || localStorage.getItem("nexus_gmail_user") || "").trim();
+let ACTIVE_USER = (urlParams.get("user") || localStorage.getItem("nexus_gmail_user") || "").trim().toLowerCase();
 
 let frameTimestamps = [];
 let touchEnabled = true;
@@ -11,109 +12,164 @@ let viewerWs = null;
 let wsConnected = false;
 let reconnectTimer = null;
 
-function syncHeaderBadges() {
+function gmailToKey(email) {
+    return email.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+}
+
+function appendLogLine(text, colorClass = "text-emerald-400") {
+    ["terminal-output", "live-event-log"].forEach(id => {
+        const box = document.getElementById(id);
+        if (!box) return;
+        const line = document.createElement("div");
+        line.className = colorClass;
+        line.innerText = text;
+        box.appendChild(line);
+        box.scrollTop = box.scrollHeight;
+    });
+}
+
+function syncSessionUI() {
     const gmailBadge = document.getElementById("gmail-user-badge");
-    const authBtn = document.getElementById("gmail-auth-btn");
     const deviceBadge = document.getElementById("device-id-badge");
+    const sideDev = document.getElementById("sidebar-device-label");
+    const sideUser = document.getElementById("sidebar-user-label");
+    const loginLink = document.getElementById("header-login-link");
+    const logoutBtn = document.getElementById("header-logout-btn");
+    const ownerNote = document.getElementById("devices-owner-note");
 
-    if (gmailBadge) {
-        gmailBadge.innerText = ACTIVE_USER || "Guest";
-    }
-    if (authBtn) {
-        authBtn.innerText = ACTIVE_USER ? "Switch Gmail" : "Login / Signup";
-    }
-    if (deviceBadge) {
-        deviceBadge.innerText = DEVICE_ID;
-    }
-}
-
-function openGmailModal() {
-    const modal = document.getElementById("gmail-auth-modal");
-    const gInput = document.getElementById("modal-gmail-input");
-    const dInput = document.getElementById("modal-device-input");
-    if (gInput) gInput.value = ACTIVE_USER;
-    if (dInput) dInput.value = DEVICE_ID;
-    if (modal) {
-        modal.classList.remove("hidden");
-        modal.classList.add("flex");
-    }
-}
-
-function closeGmailModal() {
-    const modal = document.getElementById("gmail-auth-modal");
-    if (modal) {
-        modal.classList.add("hidden");
-        modal.classList.remove("flex");
-    }
-}
-
-function saveGmailSession() {
-    const gInput = document.getElementById("modal-gmail-input");
-    const dInput = document.getElementById("modal-device-input");
-    const nextEmail = (gInput ? gInput.value : "").trim().toLowerCase();
-    const nextDevice = (dInput ? dInput.value : "").trim();
-
-    if (nextEmail && !nextEmail.endsWith("@gmail.com")) {
-        appendLogLine("[AUTH] Please enter a valid @gmail.com address.", "text-rose-400");
-        return;
-    }
-
-    ACTIVE_USER = nextEmail;
-    if (nextDevice) {
-        DEVICE_ID = nextDevice;
-    }
+    if (gmailBadge) gmailBadge.innerText = ACTIVE_USER || "Guest";
+    if (deviceBadge) deviceBadge.innerText = DEVICE_ID;
+    if (sideDev) sideDev.innerText = DEVICE_ID;
+    if (sideUser) sideUser.innerText = ACTIVE_USER || "Guest Mode";
 
     if (ACTIVE_USER) {
-        localStorage.setItem("nexus_gmail_user", ACTIVE_USER);
+        if (loginLink) loginLink.classList.add("hidden");
+        if (logoutBtn) logoutBtn.classList.remove("hidden");
+        if (ownerNote) ownerNote.innerText = `Devices owned by ${ACTIVE_USER}`;
     } else {
-        localStorage.removeItem("nexus_gmail_user");
+        if (loginLink) loginLink.classList.remove("hidden");
+        if (logoutBtn) logoutBtn.classList.add("hidden");
+        if (ownerNote) ownerNote.innerText = "Sign in with Gmail to persist per-user devices in Firebase.";
     }
-    localStorage.setItem("nexus_device_id", DEVICE_ID);
-
-    const nextUrl = new URL(window.location.href);
-    if (ACTIVE_USER) {
-        nextUrl.searchParams.set("user", ACTIVE_USER);
-    } else {
-        nextUrl.searchParams.delete("user");
-    }
-    nextUrl.searchParams.set("device", DEVICE_ID);
-    window.history.replaceState({}, "", nextUrl.toString());
-
-    syncHeaderBadges();
-    closeGmailModal();
-    reconnectViewerWebSocket();
-    pollDeviceStatus();
-    appendLogLine(`[SESSION] User=${ACTIVE_USER || "Guest"} | Device=${DEVICE_ID}`, "text-cyan-400");
 }
 
-function clearGmailSession() {
+function logoutUser() {
     ACTIVE_USER = "";
     localStorage.removeItem("nexus_gmail_user");
     const nextUrl = new URL(window.location.href);
     nextUrl.searchParams.delete("user");
     window.history.replaceState({}, "", nextUrl.toString());
-    syncHeaderBadges();
-    closeGmailModal();
-    appendLogLine("[SESSION] Logged out Gmail session.", "text-amber-400");
+    syncSessionUI();
+    loadUserDevices();
 }
 
-function promptSwitchDevice() {
-    const entered = window.prompt("Enter Device ID (e.g. phone_1, phone_2, ANDROID_AGENT_01):", DEVICE_ID);
-    if (!entered || !entered.trim()) return;
-    DEVICE_ID = entered.trim();
+function switchSection(sectionName) {
+    ["live", "devices", "tools", "setup"].forEach(name => {
+        const sec = document.getElementById(`section-${name}`);
+        const btn = document.getElementById(`nav-${name}`);
+        if (sec) sec.classList.toggle("hidden", name !== sectionName);
+        if (btn) {
+            if (name === sectionName) {
+                btn.className = "w-full px-3 py-2.5 rounded-lg bg-cyan-950/70 text-cyan-300 border border-cyan-800/70 font-bold flex items-center gap-2.5 text-left whitespace-nowrap";
+            } else {
+                btn.className = "w-full px-3 py-2.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/60 font-semibold flex items-center gap-2.5 text-left whitespace-nowrap transition";
+            }
+        }
+    });
+    if (sectionName === "devices") {
+        loadUserDevices();
+    }
+}
+
+async function loadUserDevices() {
+    const tbody = document.getElementById("user-devices-tbody");
+    if (!tbody) return;
+    if (!ACTIVE_USER) {
+        tbody.innerHTML = `<tr><td colspan="3" class="p-4 text-center text-slate-400">Guest mode active. <a href="login.html" class="text-cyan-400 underline">Sign in with Gmail</a> to manage your devices.</td></tr>`;
+        return;
+    }
+    const key = gmailToKey(ACTIVE_USER);
+    try {
+        const res = await fetch(`${FIREBASE_DB_URL}/users/${key}/devices.json`, { cache: "no-store" });
+        const data = await res.json();
+        const entries = data && typeof data === "object" ? Object.entries(data) : [];
+        if (entries.length === 0) {
+            tbody.innerHTML = `<tr><td colspan="3" class="p-4 text-center text-slate-500">No devices added yet for ${ACTIVE_USER}.</td></tr>`;
+            return;
+        }
+        tbody.innerHTML = entries.map(([devId, info]) => {
+            const label = (info && info.label) ? info.label : devId;
+            const activeMark = devId === DEVICE_ID ? ' <span class="text-emerald-400 text-[10px]">(ACTIVE)</span>' : '';
+            return `
+                <tr>
+                    <td class="p-3 font-bold text-cyan-400">${devId}${activeMark}</td>
+                    <td class="p-3 text-slate-300">${label}</td>
+                    <td class="p-3 text-right space-x-2">
+                        <button type="button" onclick="selectActiveDevice('${devId}')" class="px-2.5 py-1 rounded bg-emerald-950 text-emerald-300 border border-emerald-700 hover:bg-emerald-900">Select</button>
+                        <button type="button" onclick="deleteUserDevice('${devId}')" class="px-2.5 py-1 rounded bg-rose-950 text-rose-300 border border-rose-800 hover:bg-rose-900">Delete</button>
+                    </td>
+                </tr>
+            `;
+        }).join("");
+    } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="3" class="p-4 text-center text-rose-400">Failed to load devices: ${err.message}</td></tr>`;
+    }
+}
+
+async function addUserDevice(e) {
+    e.preventDefault();
+    if (!ACTIVE_USER) {
+        window.location.href = "login.html";
+        return;
+    }
+    const idInput = document.getElementById("new-device-id");
+    const lblInput = document.getElementById("new-device-label");
+    const devId = (idInput ? idInput.value : "").trim().replace(/[^A-Za-z0-9_-]/g, "_");
+    const label = (lblInput ? lblInput.value : "").trim() || devId;
+    if (!devId) return;
+
+    const key = gmailToKey(ACTIVE_USER);
+    await fetch(`${FIREBASE_DB_URL}/users/${key}/devices/${encodeURIComponent(devId)}.json`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            device_id: devId,
+            owner_gmail: ACTIVE_USER,
+            label,
+            created_at: new Date().toISOString()
+        })
+    });
+    if (idInput) idInput.value = "";
+    if (lblInput) lblInput.value = "";
+    selectActiveDevice(devId);
+}
+
+async function deleteUserDevice(devId) {
+    if (!ACTIVE_USER) return;
+    const key = gmailToKey(ACTIVE_USER);
+    await fetch(`${FIREBASE_DB_URL}/users/${key}/devices/${encodeURIComponent(devId)}.json`, {
+        method: "DELETE"
+    });
+    loadUserDevices();
+}
+
+function selectActiveDevice(devId) {
+    DEVICE_ID = devId;
     localStorage.setItem("nexus_device_id", DEVICE_ID);
     const nextUrl = new URL(window.location.href);
     nextUrl.searchParams.set("device", DEVICE_ID);
+    if (ACTIVE_USER) nextUrl.searchParams.set("user", ACTIVE_USER);
     window.history.replaceState({}, "", nextUrl.toString());
-    syncHeaderBadges();
+    syncSessionUI();
     reconnectViewerWebSocket();
     pollDeviceStatus();
-    appendLogLine(`[DEVICE] Switched active target to ${DEVICE_ID}`, "text-cyan-400");
+    loadUserDevices();
+    switchSection("live");
 }
 
 function applyTouchButtonState() {
-    const btn = document.getElementById('touch-toggle-btn');
-    const canvasEl = document.getElementById('stream-canvas');
+    const btn = document.getElementById("touch-toggle-btn");
+    const canvasEl = document.getElementById("stream-canvas");
     if (btn) {
         if (touchEnabled) {
             btn.textContent = "TOUCH: ON";
@@ -124,63 +180,32 @@ function applyTouchButtonState() {
         }
     }
     if (canvasEl) {
-        canvasEl.classList.toggle('cursor-crosshair', touchEnabled);
-        canvasEl.classList.toggle('cursor-not-allowed', !touchEnabled);
+        canvasEl.classList.toggle("cursor-crosshair", touchEnabled);
+        canvasEl.classList.toggle("cursor-not-allowed", !touchEnabled);
     }
 }
 
 function toggleTouchControl() {
     touchEnabled = !touchEnabled;
     applyTouchButtonState();
-    appendLogLine(
-        touchEnabled ? "[TOUCH] Canvas touch & swipe enabled." : "[TOUCH] Canvas touch & swipe locked (view-only).",
-        touchEnabled ? "text-emerald-400" : "text-amber-400"
-    );
-}
-
-function switchTab(tabName) {
-    ['files', 'telemetry', 'terminal', 'config'].forEach(tab => {
-        const panel = document.getElementById(`panel-${tab}`);
-        const btn = document.getElementById(`tab-${tab}`);
-        if (!panel || !btn) return;
-        if (tab === tabName) {
-            panel.classList.remove('hidden');
-            btn.classList.add('border-cyan-400', 'bg-slate-800/80', 'text-cyan-400');
-            btn.classList.remove('border-transparent', 'text-slate-400');
-        } else {
-            panel.classList.add('hidden');
-            btn.classList.remove('border-cyan-400', 'bg-slate-800/80', 'text-cyan-400');
-            btn.classList.add('border-transparent', 'text-slate-400');
-        }
-    });
 }
 
 function setConnectionBadge(online) {
-    const badge = document.getElementById('connection-status-badge');
+    const badge = document.getElementById("connection-status-badge");
     if (!badge) return;
     if (online) {
-        badge.className = "inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-950 text-emerald-400 border border-emerald-800";
+        badge.className = "inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-950 text-emerald-400 border border-emerald-800";
         badge.innerHTML = '<span class="h-1.5 w-1.5 rounded-full bg-emerald-400 mr-1.5 animate-ping"></span> ONLINE';
     } else {
-        badge.className = "inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-rose-950 text-rose-400 border border-rose-800";
+        badge.className = "inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-950 text-rose-400 border border-rose-800";
         badge.innerHTML = '<span class="h-1.5 w-1.5 rounded-full bg-rose-400 mr-1.5"></span> OFFLINE';
     }
 }
 
-function appendLogLine(text, colorClass = "text-emerald-400") {
-    const output = document.getElementById('terminal-output');
-    if (!output) return;
-    const line = document.createElement('div');
-    line.className = colorClass;
-    line.innerText = text;
-    output.appendChild(line);
-    output.scrollTop = output.scrollHeight;
-}
-
 function spawnRipple(xPct, yPct) {
-    const layer = document.getElementById('touch-ripple-layer');
+    const layer = document.getElementById("touch-ripple-layer");
     if (!layer) return;
-    const dot = document.createElement('span');
+    const dot = document.createElement("span");
     dot.style.position = "absolute";
     dot.style.left = `${xPct}%`;
     dot.style.top = `${yPct}%`;
@@ -202,40 +227,33 @@ function spawnRipple(xPct, yPct) {
 }
 
 function renderDeviceStatusData(data) {
-    const fpsEl = document.getElementById('fps-counter');
-    const telContainer = document.querySelector('#panel-telemetry .grid');
-    const fileBody = document.getElementById('file-list-body');
+    const fpsEl = document.getElementById("fps-counter");
+    const telGrid = document.getElementById("live-telemetry-grid");
     const isOnline = Boolean(data && data.online && data.device);
     setConnectionBadge(isOnline);
 
     if (!isOnline) {
         if (fpsEl) fpsEl.innerText = "0";
-        if (telContainer) {
-            telContainer.innerHTML = `
+        if (telGrid) {
+            telGrid.innerHTML = `
                 <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Device</span><div class="text-sm font-bold text-slate-400 mt-1">Disconnected</div></div>
                 <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Accessibility</span><div class="text-sm font-bold text-slate-400 mt-1">N/A</div></div>
                 <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Capture</span><div class="text-sm font-bold text-slate-400 mt-1">N/A</div></div>
                 <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Last Seen</span><div class="text-xs font-bold text-slate-400 mt-1">Never</div></div>
             `;
         }
-        if (fileBody) {
-            fileBody.innerHTML = '<tr><td colspan="4" class="p-4 text-center text-slate-500">Device offline. Connect Nexus Agent to inspect storage.</td></tr>';
-        }
         return;
     }
 
     const dev = data.device;
     if (fpsEl && !dev.capture_running) fpsEl.innerText = "IDLE";
-    if (telContainer) {
-        telContainer.innerHTML = `
+    if (telGrid) {
+        telGrid.innerHTML = `
             <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Model</span><div class="text-sm font-bold text-cyan-400 mt-1">${dev.model || "Android"} (SDK ${dev.sdk || "?"})</div></div>
             <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Accessibility</span><div class="text-sm font-bold ${dev.accessibility_enabled ? "text-emerald-400" : "text-amber-400"} mt-1">${dev.accessibility_enabled ? "ACTIVE" : "OFF"}</div></div>
             <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Screen Capture</span><div class="text-sm font-bold ${dev.capture_running ? "text-emerald-400" : "text-slate-400"} mt-1">${dev.capture_running ? "RUNNING" : "STOPPED"}</div></div>
             <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Last Heartbeat</span><div class="text-xs font-bold text-cyan-400 mt-1">${dev.last_seen ? new Date(dev.last_seen).toLocaleTimeString() : "--"}</div></div>
         `;
-    }
-    if (fileBody) {
-        fileBody.innerHTML = '<tr><td colspan="4" class="p-4 text-center text-slate-400">Device online. Live storage directory bridge not yet enabled on agent.</td></tr>';
     }
 }
 
@@ -248,45 +266,34 @@ async function sendCommand(commandObj) {
                 command: commandObj
             }));
             return;
-        } catch (e) {
-            // Fall back to HTTP POST below
-        }
+        } catch (e) {}
     }
 
     try {
         const res = await fetch(`${API_BASE_URL}/api/command`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                device_id: DEVICE_ID,
-                command: commandObj
-            })
+            body: JSON.stringify({ device_id: DEVICE_ID, command: commandObj })
         });
         const data = await res.json();
         appendLogLine(`[CMD QUEUED] ${JSON.stringify(commandObj)} -> ok=${Boolean(data.queued)}`, "text-cyan-400");
     } catch (err) {
-        appendLogLine(`[CMD ERROR] Failed to send command: ${err.message}`, "text-rose-400");
+        appendLogLine(`[CMD ERROR] ${err.message}`, "text-rose-400");
     }
 }
 
 async function pollDeviceStatus() {
     if (wsConnected) return;
-    const fpsEl = document.getElementById('fps-counter');
-    const fileBody = document.getElementById('file-list-body');
     try {
         const res = await fetch(`${API_BASE_URL}/api/devices/${encodeURIComponent(DEVICE_ID)}`, { cache: "no-store" });
         const data = await res.json();
         renderDeviceStatusData(data);
     } catch (err) {
         setConnectionBadge(false);
-        if (fpsEl) fpsEl.innerText = "0";
-        if (fileBody) {
-            fileBody.innerHTML = '<tr><td colspan="4" class="p-4 text-center text-slate-500">Unable to reach backend file bridge.</td></tr>';
-        }
     }
 }
 
-const canvas = document.getElementById('stream-canvas');
+const canvas = document.getElementById("stream-canvas");
 let frameInFlight = false;
 let frameDrawing = false;
 
@@ -294,7 +301,7 @@ async function drawFrameBlob(blob) {
     if (!canvas || !blob || frameDrawing) return;
     frameDrawing = true;
     try {
-        const ctx = canvas.getContext('2d');
+        const ctx = canvas.getContext("2d");
         const bitmap = await createImageBitmap(blob);
         ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
         bitmap.close();
@@ -302,46 +309,40 @@ async function drawFrameBlob(blob) {
         const now = performance.now();
         frameTimestamps.push(now);
         frameTimestamps = frameTimestamps.filter(t => now - t <= 2000);
-        const fpsEl = document.getElementById('fps-counter');
-        if (fpsEl) {
-            const approxFps = Math.max(1, Math.round(frameTimestamps.length / 2));
-            fpsEl.innerText = `${approxFps}`;
-        }
-    } catch (e) {
-        // Ignore decode hiccup on partial frame
-    } finally {
-        frameDrawing = false;
-    }
+        const fpsEl = document.getElementById("fps-counter");
+        if (fpsEl) fpsEl.innerText = `${Math.max(1, Math.round(frameTimestamps.length / 2))}`;
+    } catch (e) {}
+    finally { frameDrawing = false; }
 }
 
 if (canvas) {
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext("2d");
     canvas.width = 360;
     canvas.height = 760;
-
-    ctx.fillStyle = '#090d16';
+    ctx.fillStyle = "#090d16";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#64748b';
-    ctx.font = '12px monospace';
-    ctx.fillText('Awaiting Live Screen Stream...', 75, 380);
+    ctx.fillStyle = "#64748b";
+    ctx.font = "12px monospace";
+    ctx.fillText("Awaiting Live Screen Stream...", 75, 380);
 
     function getPctCoords(e) {
         const rect = canvas.getBoundingClientRect();
-        const xPct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
-        const yPct = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
-        return { xPct, yPct };
+        return {
+            xPct: Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100)),
+            yPct: Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100))
+        };
     }
 
-    canvas.addEventListener('pointermove', (e) => {
+    canvas.addEventListener("pointermove", (e) => {
         const { xPct, yPct } = getPctCoords(e);
-        const posX = document.getElementById('pos-x');
-        const posY = document.getElementById('pos-y');
+        const posX = document.getElementById("pos-x");
+        const posY = document.getElementById("pos-y");
         if (posX) posX.innerText = `${Math.round(xPct)}%`;
         if (posY) posY.innerText = `${Math.round(yPct)}%`;
     });
 
     let dragStart = null;
-    canvas.addEventListener('pointerdown', (e) => {
+    canvas.addEventListener("pointerdown", (e) => {
         if (!touchEnabled) return;
         canvas.setPointerCapture(e.pointerId);
         const { xPct, yPct } = getPctCoords(e);
@@ -349,21 +350,15 @@ if (canvas) {
         spawnRipple(xPct, yPct);
     });
 
-    canvas.addEventListener('pointerup', (e) => {
+    canvas.addEventListener("pointerup", (e) => {
         if (!touchEnabled || !dragStart) return;
         const { xPct, yPct } = getPctCoords(e);
-        const dx = xPct - dragStart.xPct;
-        const dy = yPct - dragStart.yPct;
-        const dist = Math.hypot(dx, dy);
+        const dist = Math.hypot(xPct - dragStart.xPct, yPct - dragStart.yPct);
         const duration = Math.round(performance.now() - dragStart.time);
         spawnRipple(xPct, yPct);
 
         if (dist < 2.5) {
-            sendCommand({
-                type: "tap",
-                x_pct: Number(xPct.toFixed(2)),
-                y_pct: Number(yPct.toFixed(2))
-            });
+            sendCommand({ type: "tap", x_pct: Number(xPct.toFixed(2)), y_pct: Number(yPct.toFixed(2)) });
         } else {
             sendCommand({
                 type: "swipe",
@@ -377,39 +372,26 @@ if (canvas) {
         dragStart = null;
     });
 
-    async function pollFrame() {
+    setInterval(async () => {
         if (wsConnected || frameInFlight) return;
         frameInFlight = true;
         try {
             const res = await fetch(`${API_BASE_URL}/api/frame/${encodeURIComponent(DEVICE_ID)}?t=${Date.now()}`, { cache: "no-store" });
-            if (res.status === 200) {
-                const blob = await res.blob();
-                await drawFrameBlob(blob);
-            }
-        } catch (err) {
-            // Keep previous frame on transient network timeout
-        } finally {
-            frameInFlight = false;
-        }
-    }
-
-    pollFrame();
-    setInterval(pollFrame, 450);
+            if (res.status === 200) await drawFrameBlob(await res.blob());
+        } catch (e) {}
+        finally { frameInFlight = false; }
+    }, 450);
 }
 
 function connectViewerWebSocket() {
-    if (viewerWs && (viewerWs.readyState === WebSocket.OPEN || viewerWs.readyState === WebSocket.CONNECTING)) {
-        return;
-    }
+    if (viewerWs && (viewerWs.readyState === WebSocket.OPEN || viewerWs.readyState === WebSocket.CONNECTING)) return;
     try {
         viewerWs = new WebSocket(`${WS_BASE_URL}/ws/viewer/${encodeURIComponent(DEVICE_ID)}`);
         viewerWs.binaryType = "blob";
-
         viewerWs.onopen = () => {
             wsConnected = true;
             appendLogLine(`[WS] Live viewer connected for ${DEVICE_ID}`, "text-emerald-400");
         };
-
         viewerWs.onmessage = async (event) => {
             if (event.data instanceof Blob) {
                 await drawFrameBlob(event.data);
@@ -417,16 +399,10 @@ function connectViewerWebSocket() {
             }
             try {
                 const msg = JSON.parse(event.data);
-                if (msg.type === "status") {
-                    renderDeviceStatusData(msg);
-                } else if (msg.type === "cmd_ack") {
-                    appendLogLine(`[CMD QUEUED] ${JSON.stringify(msg.command)} -> ok=true`, "text-cyan-400");
-                }
-            } catch (e) {
-                // Ignore non-JSON message
-            }
+                if (msg.type === "status") renderDeviceStatusData(msg);
+                else if (msg.type === "cmd_ack") appendLogLine(`[CMD QUEUED] ${JSON.stringify(msg.command)} -> ok=true`, "text-cyan-400");
+            } catch (e) {}
         };
-
         viewerWs.onclose = () => {
             wsConnected = false;
             if (!reconnectTimer) {
@@ -436,47 +412,30 @@ function connectViewerWebSocket() {
                 }, 2000);
             }
         };
-
-        viewerWs.onerror = () => {
-            wsConnected = false;
-        };
-    } catch (e) {
-        wsConnected = false;
-    }
+        viewerWs.onerror = () => { wsConnected = false; };
+    } catch (e) { wsConnected = false; }
 }
 
 function reconnectViewerWebSocket() {
     wsConnected = false;
-    if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-    }
-    if (viewerWs) {
-        try { viewerWs.close(); } catch (e) {}
-        viewerWs = null;
-    }
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (viewerWs) { try { viewerWs.close(); } catch (e) {} viewerWs = null; }
     connectViewerWebSocket();
 }
 
-function sendKey(keyCode) {
-    sendCommand({ type: "key", key: keyCode });
-}
+function sendKey(keyCode) { sendCommand({ type: "key", key: keyCode }); }
 
 function executeShellCommand() {
-    const input = document.getElementById('terminal-input');
-    if (!input || input.value.trim() === '') return;
+    const input = document.getElementById("terminal-input");
+    if (!input || !input.value.trim()) return;
     const cmd = input.value.trim();
     appendLogLine(`$ ${cmd}`, "text-emerald-400");
     sendCommand({ type: "shell", command: cmd });
-    input.value = '';
+    input.value = "";
 }
 
-syncHeaderBadges();
+syncSessionUI();
 applyTouchButtonState();
 connectViewerWebSocket();
 pollDeviceStatus();
 setInterval(pollDeviceStatus, 3000);
-function uploadFile() {
-    appendLogLine("[FILES] File upload bridge not yet enabled on Android agent.", "text-amber-400");
-    switchTab('terminal');
-}
