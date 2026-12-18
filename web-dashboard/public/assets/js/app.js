@@ -1,19 +1,115 @@
 const API_BASE_URL = "https://android-remote-control-webrtc.onrender.com";
 const WS_BASE_URL = API_BASE_URL.replace(/^http/, "ws");
 const urlParams = new URLSearchParams(window.location.search);
-const DEVICE_ID = (urlParams.get("device") || "ANDROID_AGENT_01").trim();
-const ACTIVE_USER = (urlParams.get("user") || "").trim();
 
-const deviceBadge = document.getElementById("device-id-badge");
-if (deviceBadge) {
-    deviceBadge.innerText = ACTIVE_USER ? `${DEVICE_ID} (${ACTIVE_USER})` : DEVICE_ID;
-}
+let DEVICE_ID = (urlParams.get("device") || localStorage.getItem("nexus_device_id") || "ANDROID_AGENT_01").trim();
+let ACTIVE_USER = (urlParams.get("user") || localStorage.getItem("nexus_gmail_user") || "").trim();
 
 let frameTimestamps = [];
 let touchEnabled = true;
 let viewerWs = null;
 let wsConnected = false;
 let reconnectTimer = null;
+
+function syncHeaderBadges() {
+    const gmailBadge = document.getElementById("gmail-user-badge");
+    const authBtn = document.getElementById("gmail-auth-btn");
+    const deviceBadge = document.getElementById("device-id-badge");
+
+    if (gmailBadge) {
+        gmailBadge.innerText = ACTIVE_USER || "Guest";
+    }
+    if (authBtn) {
+        authBtn.innerText = ACTIVE_USER ? "Switch Gmail" : "Login / Signup";
+    }
+    if (deviceBadge) {
+        deviceBadge.innerText = DEVICE_ID;
+    }
+}
+
+function openGmailModal() {
+    const modal = document.getElementById("gmail-auth-modal");
+    const gInput = document.getElementById("modal-gmail-input");
+    const dInput = document.getElementById("modal-device-input");
+    if (gInput) gInput.value = ACTIVE_USER;
+    if (dInput) dInput.value = DEVICE_ID;
+    if (modal) {
+        modal.classList.remove("hidden");
+        modal.classList.add("flex");
+    }
+}
+
+function closeGmailModal() {
+    const modal = document.getElementById("gmail-auth-modal");
+    if (modal) {
+        modal.classList.add("hidden");
+        modal.classList.remove("flex");
+    }
+}
+
+function saveGmailSession() {
+    const gInput = document.getElementById("modal-gmail-input");
+    const dInput = document.getElementById("modal-device-input");
+    const nextEmail = (gInput ? gInput.value : "").trim().toLowerCase();
+    const nextDevice = (dInput ? dInput.value : "").trim();
+
+    if (nextEmail && !nextEmail.endsWith("@gmail.com")) {
+        appendLogLine("[AUTH] Please enter a valid @gmail.com address.", "text-rose-400");
+        return;
+    }
+
+    ACTIVE_USER = nextEmail;
+    if (nextDevice) {
+        DEVICE_ID = nextDevice;
+    }
+
+    if (ACTIVE_USER) {
+        localStorage.setItem("nexus_gmail_user", ACTIVE_USER);
+    } else {
+        localStorage.removeItem("nexus_gmail_user");
+    }
+    localStorage.setItem("nexus_device_id", DEVICE_ID);
+
+    const nextUrl = new URL(window.location.href);
+    if (ACTIVE_USER) {
+        nextUrl.searchParams.set("user", ACTIVE_USER);
+    } else {
+        nextUrl.searchParams.delete("user");
+    }
+    nextUrl.searchParams.set("device", DEVICE_ID);
+    window.history.replaceState({}, "", nextUrl.toString());
+
+    syncHeaderBadges();
+    closeGmailModal();
+    reconnectViewerWebSocket();
+    pollDeviceStatus();
+    appendLogLine(`[SESSION] User=${ACTIVE_USER || "Guest"} | Device=${DEVICE_ID}`, "text-cyan-400");
+}
+
+function clearGmailSession() {
+    ACTIVE_USER = "";
+    localStorage.removeItem("nexus_gmail_user");
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.delete("user");
+    window.history.replaceState({}, "", nextUrl.toString());
+    syncHeaderBadges();
+    closeGmailModal();
+    appendLogLine("[SESSION] Logged out Gmail session.", "text-amber-400");
+}
+
+function promptSwitchDevice() {
+    const entered = window.prompt("Enter Device ID (e.g. phone_1, phone_2, ANDROID_AGENT_01):", DEVICE_ID);
+    if (!entered || !entered.trim()) return;
+    DEVICE_ID = entered.trim();
+    localStorage.setItem("nexus_device_id", DEVICE_ID);
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.set("device", DEVICE_ID);
+    window.history.replaceState({}, "", nextUrl.toString());
+    syncHeaderBadges();
+    reconnectViewerWebSocket();
+    pollDeviceStatus();
+    appendLogLine(`[DEVICE] Switched active target to ${DEVICE_ID}`, "text-cyan-400");
+}
 
 function applyTouchButtonState() {
     const btn = document.getElementById('touch-toggle-btn');
@@ -178,7 +274,7 @@ async function pollDeviceStatus() {
     const fpsEl = document.getElementById('fps-counter');
     const fileBody = document.getElementById('file-list-body');
     try {
-        const res = await fetch(`${API_BASE_URL}/api/devices/${DEVICE_ID}`, { cache: "no-store" });
+        const res = await fetch(`${API_BASE_URL}/api/devices/${encodeURIComponent(DEVICE_ID)}`, { cache: "no-store" });
         const data = await res.json();
         renderDeviceStatusData(data);
     } catch (err) {
@@ -285,7 +381,7 @@ if (canvas) {
         if (wsConnected || frameInFlight) return;
         frameInFlight = true;
         try {
-            const res = await fetch(`${API_BASE_URL}/api/frame/${DEVICE_ID}?t=${Date.now()}`, { cache: "no-store" });
+            const res = await fetch(`${API_BASE_URL}/api/frame/${encodeURIComponent(DEVICE_ID)}?t=${Date.now()}`, { cache: "no-store" });
             if (res.status === 200) {
                 const blob = await res.blob();
                 await drawFrameBlob(blob);
@@ -349,6 +445,19 @@ function connectViewerWebSocket() {
     }
 }
 
+function reconnectViewerWebSocket() {
+    wsConnected = false;
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
+    if (viewerWs) {
+        try { viewerWs.close(); } catch (e) {}
+        viewerWs = null;
+    }
+    connectViewerWebSocket();
+}
+
 function sendKey(keyCode) {
     sendCommand({ type: "key", key: keyCode });
 }
@@ -362,6 +471,7 @@ function executeShellCommand() {
     input.value = '';
 }
 
+syncHeaderBadges();
 applyTouchButtonState();
 connectViewerWebSocket();
 pollDeviceStatus();

@@ -10,21 +10,33 @@
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-mono selection:bg-cyan-500 selection:text-slate-950">
     <!-- Header -->
-    <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur px-6 py-3 flex items-center justify-between sticky top-0 z-50">
+    <header class="border-b border-slate-800 bg-slate-900/80 backdrop-blur px-6 py-3 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-50">
         <div class="flex items-center space-x-3">
             <div class="h-3 w-3 rounded-full bg-cyan-400 animate-pulse"></div>
             <h1 class="text-lg font-bold tracking-wider text-slate-100 flex items-center gap-2">
                 NEXUS-REMOTE <span class="text-xs px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800">v1.0.0-PROD</span>
             </h1>
         </div>
-        <div class="flex items-center space-x-6 text-sm">
+        <div class="flex flex-wrap items-center gap-4 text-sm">
+            <div class="flex items-center space-x-2">
+                <span class="text-slate-500">GMAIL:</span>
+                <span id="gmail-user-badge" class="font-bold text-amber-300">Guest</span>
+                <button id="gmail-auth-btn" type="button" onclick="openGmailModal()"
+                        class="px-3 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition">
+                    Login / Signup
+                </button>
+            </div>
             <div class="flex items-center space-x-2">
                 <span class="text-slate-500">DEVICE:</span>
                 <span id="device-id-badge" class="font-bold text-cyan-400">ANDROID_AGENT_01</span>
+                <button type="button" onclick="promptSwitchDevice()"
+                        class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 text-xs transition">
+                    Switch ID
+                </button>
                 <a href="https://github.com/twinkleroy139/android-remote-control-webrtc/releases/download/v0.1.0-alpha/app-debug.apk"
-   download
-   class="px-3 py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold text-xs transition">
-  Download APK
+                   download
+                   class="px-3 py-1 rounded bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold text-xs transition">
+                    Download APK
                 </a>
             </div>
             <div class="flex items-center space-x-2">
@@ -35,6 +47,36 @@
             </div>
         </div>
     </header>
+
+    <!-- Gmail Login / Signup Modal -->
+    <div id="gmail-auth-modal" class="fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-slate-900 border border-slate-700 rounded-xl max-w-md w-full p-5 space-y-4 shadow-2xl">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+                <h2 class="text-sm font-bold text-cyan-400">GMAIL ACCOUNT & DEVICE SESSION</h2>
+                <button type="button" onclick="closeGmailModal()" class="text-slate-400 hover:text-slate-200 text-xs">Close</button>
+            </div>
+            <div class="space-y-2 text-xs">
+                <label class="block text-slate-400">Gmail Address</label>
+                <input id="modal-gmail-input" type="email" placeholder="yourname@gmail.com"
+                       class="w-full bg-slate-950 border border-slate-700 rounded px-3 py-2 text-slate-100">
+            </div>
+            <div class="space-y-2 text-xs">
+                <label class="block text-slate-400">Active Device ID (e.g. phone_1, phone_2, phone_3)</label>
+                <input id="modal-device-input" type="text" placeholder="ANDROID_AGENT_01"
+                       class="w-full bg-slate-950 border border-slate-700 rounded px-3 py-2 text-slate-100">
+            </div>
+            <div class="flex items-center justify-between pt-2 gap-2">
+                <button type="button" onclick="clearGmailSession()"
+                        class="px-3 py-1.5 rounded bg-rose-950 hover:bg-rose-900 text-rose-300 border border-rose-800 text-xs">
+                    Logout
+                </button>
+                <button type="button" onclick="saveGmailSession()"
+                        class="px-4 py-1.5 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs">
+                    Save & Connect
+                </button>
+            </div>
+        </div>
+    </div>
 
     <!-- Main Workspace -->
     <main class="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 max-w-[1920px] w-full mx-auto">
