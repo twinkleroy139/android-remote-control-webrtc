@@ -12,15 +12,17 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
-      - name: Install Gradle & Build APK
+      - name: Build Debug APK
         working-directory: android-agent
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
+          ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
         run: |
           GRADLE_VERSION=8.7
           wget -q https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip -O /tmp/gradle.zip
           unzip -q /tmp/gradle.zip -d /opt/gradle
           export PATH="/opt/gradle/gradle-${GRADLE_VERSION}/bin:$PATH"
-          gradle --version
+          yes | sdkmanager --licenses > /dev/null || true
           gradle assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
