@@ -3,13 +3,19 @@ package com.remote.agent;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
+import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONObject;
@@ -22,16 +28,115 @@ public class MainActivity extends Activity {
     private static final int REQUEST_MEDIA_PROJECTION = 1001;
     private static final int REQUEST_RUNTIME_PERMS = 1002;
     private static final String BACKEND_BASE_URL = "https://android-remote-control-webrtc.onrender.com";
-    private static final String DEVICE_ID = "ANDROID_AGENT_01";
+    private static final String PREFS_NAME = "nexus_agent_prefs";
 
     private BackendClient backendClient;
     private ScheduledExecutorService scheduler;
+    private String currentGmail = "";
+    private String currentDeviceId = "phone_1";
+    private String currentRoomKey = "phone_1";
+    private TextView statusLabel;
+
+    public static String normalizeUserKey(String email) {
+        if (email == null) return "";
+        return email.trim().toLowerCase().replaceAll("[^a-z0-9_-]", "_");
+    }
+
+    public static String buildRoomKey(String gmail, String deviceId) {
+        String cleanDev = (deviceId == null || deviceId.trim().isEmpty()) ? "phone_1" : deviceId.trim();
+        String userKey = normalizeUserKey(gmail);
+        return userKey.isEmpty() ? cleanDev : (userKey + "__" + cleanDev);
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        backendClient = new BackendClient(BACKEND_BASE_URL, DEVICE_ID);
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        currentGmail = prefs.getString("gmail", "");
+        currentDeviceId = prefs.getString("device_id", "phone_1");
+        currentRoomKey = buildRoomKey(currentGmail, currentDeviceId);
+
+        backendClient = new BackendClient(BACKEND_BASE_URL, currentRoomKey);
+        attachCommandListener();
+        requestRuntimePermissionsIfNeeded();
+        startAgentLoop();
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.parseColor("#090d16"));
+        int pad = (int) (20 * getResources().getDisplayMetrics().density);
+        root.setPadding(pad, pad, pad, pad);
+
+        TextView title = new TextView(this);
+        title.setText("NEXUS AGENT — USER PAIRING");
+        title.setTextColor(Color.parseColor("#22d3ee"));
+        title.setTextSize(18f);
+        root.addView(title);
+
+        statusLabel = new TextView(this);
+        statusLabel.setText("Room: " + currentRoomKey);
+        statusLabel.setTextColor(Color.parseColor("#94a3b8"));
+        statusLabel.setPadding(0, pad / 2, 0, pad);
+        root.addView(statusLabel);
+
+        EditText gmailInput = new EditText(this);
+        gmailInput.setHint("Gmail (e.g. twinkleroy@gmail.com)");
+        gmailInput.setText(currentGmail);
+        gmailInput.setTextColor(Color.WHITE);
+        gmailInput.setHintTextColor(Color.parseColor("#64748b"));
+        root.addView(gmailInput);
+
+        EditText deviceInput = new EditText(this);
+        deviceInput.setHint("Device ID (e.g. phone_1)");
+        deviceInput.setText(currentDeviceId);
+        deviceInput.setTextColor(Color.WHITE);
+        deviceInput.setHintTextColor(Color.parseColor("#64748b"));
+        root.addView(deviceInput);
+
+        Button btnSave = new Button(this);
+        btnSave.setText("Save & Pair Device");
+        btnSave.setOnClickListener(v -> {
+            String gmail = gmailInput.getText().toString().trim().toLowerCase();
+            String dev = deviceInput.getText().toString().trim();
+            if (dev.isEmpty()) dev = "phone_1";
+
+            currentGmail = gmail;
+            currentDeviceId = dev;
+            currentRoomKey = buildRoomKey(currentGmail, currentDeviceId);
+
+            prefs.edit()
+                    .putString("gmail", currentGmail)
+                    .putString("device_id", currentDeviceId)
+                    .putString("room_key", currentRoomKey)
+                    .apply();
+
+            if (backendClient != null) {
+                backendClient.closeWebSocket();
+            }
+            backendClient = new BackendClient(BACKEND_BASE_URL, currentRoomKey);
+            attachCommandListener();
+            backendClient.connectWebSocket();
+            statusLabel.setText("Room: " + currentRoomKey);
+            Toast.makeText(this, "Paired to " + currentRoomKey, Toast.LENGTH_SHORT).show();
+        });
+        root.addView(btnSave);
+
+        Button btnStart = new Button(this);
+        btnStart.setText("Grant Remote Permissions & Activate");
+        btnStart.setOnClickListener(v -> {
+            requestAccessibilityPermission();
+            requestScreenCapture();
+        });
+        root.addView(btnStart);
+
+        setContentView(root, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+    }
+
+    private void attachCommandListener() {
         backendClient.setCommandListener(raw -> {
             try {
                 JSONObject envelope = new JSONObject(raw);
@@ -46,17 +151,6 @@ public class MainActivity extends Activity {
             }
             handleCommandJson(raw);
         });
-
-        requestRuntimePermissionsIfNeeded();
-        startAgentLoop();
-
-        Button btnStart = new Button(this);
-        btnStart.setText("Grant Remote Permissions & Activate");
-        btnStart.setOnClickListener(v -> {
-            requestAccessibilityPermission();
-            requestScreenCapture();
-        });
-        setContentView(btnStart);
     }
 
     private void requestRuntimePermissionsIfNeeded() {
@@ -136,12 +230,13 @@ public class MainActivity extends Activity {
             Intent serviceIntent = new Intent(this, ScreenCaptureService.class);
             serviceIntent.putExtra("RESULT_CODE", resultCode);
             serviceIntent.putExtra("DATA", data);
+            serviceIntent.putExtra("ROOM_KEY", currentRoomKey);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(serviceIntent);
             } else {
                 startService(serviceIntent);
             }
-            Toast.makeText(this, "Remote Agent Active!", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Remote Agent Active (" + currentRoomKey + ")", Toast.LENGTH_SHORT).show();
         }
     }
 

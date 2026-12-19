@@ -16,6 +16,10 @@ function gmailToKey(email) {
     return email.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
 }
 
+function getRoomKey() {
+    return ACTIVE_USER ? `${gmailToKey(ACTIVE_USER)}__${DEVICE_ID}` : DEVICE_ID;
+}
+
 function appendLogLine(text, colorClass = "text-emerald-400") {
     ["terminal-output", "live-event-log"].forEach(id => {
         const box = document.getElementById(id);
@@ -35,6 +39,7 @@ function syncSessionUI() {
     const sideUser = document.getElementById("sidebar-user-label");
     const loginLink = document.getElementById("header-login-link");
     const logoutBtn = document.getElementById("header-logout-btn");
+    const dlBtn = document.getElementById("header-download-apk");
     const ownerNote = document.getElementById("devices-owner-note");
 
     if (gmailBadge) gmailBadge.innerText = ACTIVE_USER || "Guest";
@@ -45,11 +50,13 @@ function syncSessionUI() {
     if (ACTIVE_USER) {
         if (loginLink) loginLink.classList.add("hidden");
         if (logoutBtn) logoutBtn.classList.remove("hidden");
+        if (dlBtn) dlBtn.classList.remove("hidden");
         if (ownerNote) ownerNote.innerText = `Devices owned by ${ACTIVE_USER}`;
     } else {
         if (loginLink) loginLink.classList.remove("hidden");
         if (logoutBtn) logoutBtn.classList.add("hidden");
-        if (ownerNote) ownerNote.innerText = "Sign in with Gmail to persist per-user devices in Firebase.";
+        if (dlBtn) dlBtn.classList.add("hidden");
+        if (ownerNote) ownerNote.innerText = "Sign in with Gmail to unlock APK download and sync devices.";
     }
 }
 
@@ -60,6 +67,8 @@ function logoutUser() {
     nextUrl.searchParams.delete("user");
     window.history.replaceState({}, "", nextUrl.toString());
     syncSessionUI();
+    reconnectViewerWebSocket();
+    pollDeviceStatus();
     loadUserDevices();
 }
 
@@ -258,11 +267,12 @@ function renderDeviceStatusData(data) {
 }
 
 async function sendCommand(commandObj) {
+    const room = getRoomKey();
     if (viewerWs && viewerWs.readyState === WebSocket.OPEN) {
         try {
             viewerWs.send(JSON.stringify({
                 type: "command",
-                device_id: DEVICE_ID,
+                device_id: room,
                 command: commandObj
             }));
             return;
@@ -273,7 +283,7 @@ async function sendCommand(commandObj) {
         const res = await fetch(`${API_BASE_URL}/api/command`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ device_id: DEVICE_ID, command: commandObj })
+            body: JSON.stringify({ device_id: room, command: commandObj })
         });
         const data = await res.json();
         appendLogLine(`[CMD QUEUED] ${JSON.stringify(commandObj)} -> ok=${Boolean(data.queued)}`, "text-cyan-400");
@@ -285,7 +295,8 @@ async function sendCommand(commandObj) {
 async function pollDeviceStatus() {
     if (wsConnected) return;
     try {
-        const res = await fetch(`${API_BASE_URL}/api/devices/${encodeURIComponent(DEVICE_ID)}`, { cache: "no-store" });
+        const room = getRoomKey();
+        const res = await fetch(`${API_BASE_URL}/api/devices/${encodeURIComponent(room)}`, { cache: "no-store" });
         const data = await res.json();
         renderDeviceStatusData(data);
     } catch (err) {
@@ -376,7 +387,8 @@ if (canvas) {
         if (wsConnected || frameInFlight) return;
         frameInFlight = true;
         try {
-            const res = await fetch(`${API_BASE_URL}/api/frame/${encodeURIComponent(DEVICE_ID)}?t=${Date.now()}`, { cache: "no-store" });
+            const room = getRoomKey();
+            const res = await fetch(`${API_BASE_URL}/api/frame/${encodeURIComponent(room)}?t=${Date.now()}`, { cache: "no-store" });
             if (res.status === 200) await drawFrameBlob(await res.blob());
         } catch (e) {}
         finally { frameInFlight = false; }
@@ -386,11 +398,12 @@ if (canvas) {
 function connectViewerWebSocket() {
     if (viewerWs && (viewerWs.readyState === WebSocket.OPEN || viewerWs.readyState === WebSocket.CONNECTING)) return;
     try {
-        viewerWs = new WebSocket(`${WS_BASE_URL}/ws/viewer/${encodeURIComponent(DEVICE_ID)}`);
+        const room = getRoomKey();
+        viewerWs = new WebSocket(`${WS_BASE_URL}/ws/viewer/${encodeURIComponent(room)}`);
         viewerWs.binaryType = "blob";
         viewerWs.onopen = () => {
             wsConnected = true;
-            appendLogLine(`[WS] Live viewer connected for ${DEVICE_ID}`, "text-emerald-400");
+            appendLogLine(`[WS] Live viewer connected for ${room}`, "text-emerald-400");
         };
         viewerWs.onmessage = async (event) => {
             if (event.data instanceof Blob) {

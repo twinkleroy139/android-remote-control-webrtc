@@ -6,6 +6,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
@@ -33,7 +34,7 @@ public class ScreenCaptureService extends Service {
     private static final String CHANNEL_ID = "nexus_agent_capture";
     private static final int NOTIFICATION_ID = 2001;
     private static final String BACKEND_BASE_URL = "https://android-remote-control-webrtc.onrender.com";
-    private static final String DEVICE_ID = "ANDROID_AGENT_01";
+    private static final String PREFS_NAME = "nexus_agent_prefs";
     private static volatile boolean running = false;
 
     private MediaProjection mediaProjection;
@@ -43,6 +44,7 @@ public class ScreenCaptureService extends Service {
     private Handler captureHandler;
     private ExecutorService uploadExecutor;
     private BackendClient backendClient;
+    private String activeRoomKey = "phone_1";
     private final AtomicBoolean uploading = new AtomicBoolean(false);
     private MediaProjection.Callback projectionCallback;
 
@@ -50,11 +52,38 @@ public class ScreenCaptureService extends Service {
         return running;
     }
 
+    private String resolveRoomKey(Intent intent) {
+        if (intent != null) {
+            String fromIntent = intent.getStringExtra("ROOM_KEY");
+            if (fromIntent != null && !fromIntent.trim().isEmpty()) {
+                return fromIntent.trim();
+            }
+        }
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String savedRoom = prefs.getString("room_key", "");
+        if (savedRoom != null && !savedRoom.trim().isEmpty()) {
+            return savedRoom.trim();
+        }
+        String gmail = prefs.getString("gmail", "");
+        String dev = prefs.getString("device_id", "phone_1");
+        return MainActivity.buildRoomKey(gmail, dev);
+    }
+
+    private void ensureBackendClient(String roomKey) {
+        if (backendClient == null || !roomKey.equals(activeRoomKey)) {
+            if (backendClient != null) {
+                backendClient.closeWebSocket();
+            }
+            activeRoomKey = roomKey;
+            backendClient = new BackendClient(BACKEND_BASE_URL, activeRoomKey);
+        }
+        backendClient.connectWebSocket();
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
-        backendClient = new BackendClient(BACKEND_BASE_URL, DEVICE_ID);
-        backendClient.connectWebSocket();
+        ensureBackendClient(resolveRoomKey(null));
         uploadExecutor = Executors.newSingleThreadExecutor();
         ensureNotificationChannel();
     }
@@ -62,9 +91,7 @@ public class ScreenCaptureService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         running = true;
-        if (backendClient != null) {
-            backendClient.connectWebSocket();
-        }
+        ensureBackendClient(resolveRoomKey(intent));
         Notification notification = buildNotification();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
@@ -242,7 +269,7 @@ public class ScreenCaptureService extends Service {
                 : new Notification.Builder(this);
         return builder
                 .setContentTitle("Nexus Agent")
-                .setContentText("Screen service ready")
+                .setContentText("Screen service ready (" + activeRoomKey + ")")
                 .setSmallIcon(android.R.drawable.ic_menu_camera)
                 .build();
     }
