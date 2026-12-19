@@ -3,3 +3,4 @@ android-agent/app/build/
 __pycache__/
 *.pyc
 .env
+android-agent/build/
