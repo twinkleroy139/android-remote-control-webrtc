@@ -114,30 +114,45 @@ public class MainActivity extends Activity {
 
         Button btnSave = new Button(this);
         btnSave.setText("Save & Pair Device");
+
+
         btnSave.setOnClickListener(v -> {
-            String gmail = gmailInput.getText().toString().trim().toLowerCase();
-            String dev = deviceInput.getText().toString().trim();
-            if (dev.isEmpty()) dev = "phone_1";
+    String gmail = gmailInput.getText().toString().trim().toLowerCase();
+    String dev = deviceInput.getText().toString().trim();
+    if (dev.isEmpty()) dev = "phone_1";
 
-            currentGmail = gmail;
-            currentDeviceId = dev;
-            currentRoomKey = buildRoomKey(currentGmail, currentDeviceId);
+    currentGmail = gmail;
+    currentDeviceId = dev;
+    currentRoomKey = buildRoomKey(currentGmail, currentDeviceId);
 
-            prefs.edit()
-                    .putString("gmail", currentGmail)
-                    .putString("device_id", currentDeviceId)
-                    .putString("room_key", currentRoomKey)
-                    .apply();
+    prefs.edit()
+            .putString("gmail", currentGmail)
+            .putString("device_id", currentDeviceId)
+            .putString("room_key", currentRoomKey)
+            .apply();
 
-            if (backendClient != null) {
-                backendClient.closeWebSocket();
+    refreshMobileDashboardText();
+    Toast.makeText(this, "Paired to " + currentRoomKey, Toast.LENGTH_SHORT).show();
+
+    if (scheduler != null && !scheduler.isShutdown()) {
+        scheduler.execute(() -> {
+            try {
+                BackendClient oldClient = backendClient;
+                BackendClient nextClient = new BackendClient(BACKEND_BASE_URL, currentRoomKey);
+                backendClient = nextClient;
+                attachCommandListener();
+                if (oldClient != null) {
+                    oldClient.closeWebSocket();
+                }
+                nextClient.connectWebSocket();
+                refreshMobileDashboardText();
+            } catch (Exception ignored) {
             }
-            backendClient = new BackendClient(BACKEND_BASE_URL, currentRoomKey);
-            attachCommandListener();
-            backendClient.connectWebSocket();
-            refreshMobileDashboardText();
-            Toast.makeText(this, "Paired to " + currentRoomKey, Toast.LENGTH_SHORT).show();
         });
+    }
+});
+
+
         root.addView(btnSave);
 
         Button btnStart = new Button(this);
