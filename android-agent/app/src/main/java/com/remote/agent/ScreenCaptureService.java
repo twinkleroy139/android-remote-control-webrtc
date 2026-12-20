@@ -33,7 +33,7 @@ public class ScreenCaptureService extends Service {
     private static final String TAG = "NexusCapture";
     private static final String CHANNEL_ID = "nexus_agent_capture";
     private static final int NOTIFICATION_ID = 2001;
-    private static final long MIN_FRAME_INTERVAL_MS = 140L;
+    private static final long MIN_FRAME_INTERVAL_MS = 150L;
     private static final String BACKEND_BASE_URL = "https://android-remote-control-webrtc.onrender.com";
     private static final String PREFS_NAME = "nexus_agent_prefs";
     private static volatile boolean running = false;
@@ -90,6 +90,7 @@ public class ScreenCaptureService extends Service {
         ensureBackendClient(resolveRoomKey(null));
         uploadExecutor = Executors.newSingleThreadExecutor();
         ensureNotificationChannel();
+        Log.d(TAG, "ScreenCaptureService onCreate for room=" + activeRoomKey);
     }
 
     @Override
@@ -97,15 +98,31 @@ public class ScreenCaptureService extends Service {
         running = true;
         ensureBackendClient(resolveRoomKey(intent));
         Notification notification = buildNotification();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "startForeground failed", t);
         }
 
         if (intent != null) {
             int resultCode = intent.getIntExtra("RESULT_CODE", Activity.RESULT_CANCELED);
-            Intent data = intent.getParcelableExtra("DATA");
+            Intent data = null;
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    data = intent.getParcelableExtra("DATA", Intent.class);
+                } else {
+                    @SuppressWarnings("deprecation")
+                    Intent legacyData = intent.getParcelableExtra("DATA");
+                    data = legacyData;
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "Failed to read DATA extra", t);
+            }
+            Log.d(TAG, "onStartCommand resultCode=" + resultCode + " hasData=" + (data != null) + " room=" + activeRoomKey);
             if (resultCode == Activity.RESULT_OK && data != null) {
                 startProjection(resultCode, data);
             }
@@ -118,28 +135,33 @@ public class ScreenCaptureService extends Service {
 
         try {
             MediaProjectionManager mgr = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-            if (mgr == null) return;
+            if (mgr == null) {
+                Log.e(TAG, "MediaProjectionManager is null");
+                return;
+            }
             mediaProjection = mgr.getMediaProjection(resultCode, data);
-            if (mediaProjection == null) return;
+            if (mediaProjection == null) {
+                Log.e(TAG, "getMediaProjection returned null");
+                return;
+            }
 
             captureThread = new HandlerThread("NexusScreenCapture");
             captureThread.start();
             captureHandler = new Handler(captureThread.getLooper());
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                projectionCallback = new MediaProjection.Callback() {
-                    @Override
-                    public void onStop() {
-                        stopProjection();
-                    }
-                };
-                mediaProjection.registerCallback(projectionCallback, captureHandler);
-            }
+            projectionCallback = new MediaProjection.Callback() {
+                @Override
+                public void onStop() {
+                    Log.w(TAG, "MediaProjection stopped by system");
+                    stopProjection();
+                }
+            };
+            mediaProjection.registerCallback(projectionCallback, captureHandler);
 
             DisplayMetrics dm = getResources().getDisplayMetrics();
             final int targetWidth = 360;
             final int targetHeight = Math.max(640, (int) ((dm.heightPixels * 1.0f / Math.max(1, dm.widthPixels)) * targetWidth));
-            int densityDpi = dm.densityDpi;
+            int densityDpi = dm.densityDpi > 0 ? dm.densityDpi : 240;
 
             imageReader = ImageReader.newInstance(targetWidth, targetHeight, PixelFormat.RGBA_8888, 2);
             imageReader.setOnImageAvailableListener(reader -> {
@@ -190,7 +212,7 @@ public class ScreenCaptureService extends Service {
                         try {
                             ensureBackendClient(activeRoomKey);
                             boolean ok = backendClient.uploadFrame(jpegBytes);
-                            Log.d(TAG, "Frame uploaded: " + ok + " (" + jpegBytes.length + " bytes)");
+                            Log.d(TAG, "Frame uploaded=" + ok + " bytes=" + jpegBytes.length + " room=" + activeRoomKey);
                         } catch (Exception ex) {
                             Log.e(TAG, "Upload error", ex);
                         } finally {
@@ -217,6 +239,7 @@ public class ScreenCaptureService extends Service {
                     null,
                     captureHandler
             );
+            Log.d(TAG, "VirtualDisplay created: " + targetWidth + "x" + targetHeight + " dpi=" + densityDpi + " vdNull=" + (virtualDisplay == null));
         } catch (Throwable t) {
             Log.e(TAG, "Failed to start projection", t);
         }

@@ -105,6 +105,10 @@ function connectViewerWebSocket() {
                 await drawFrameBlob(event.data);
                 return;
             }
+            if (event.data instanceof ArrayBuffer) {
+                await drawFrameBlob(new Blob([event.data], { type: "image/jpeg" }));
+                return;
+            }
             try {
                 const msg = JSON.parse(event.data);
                 if (msg.type === "status") renderDeviceStatusData(msg);
