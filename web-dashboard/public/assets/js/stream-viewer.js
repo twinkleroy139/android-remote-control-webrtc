@@ -136,7 +136,7 @@ function reconnectViewerWebSocket() {
 }
 
 setInterval(async () => {
-    if (!canvas || wsConnected || frameInFlight) return;
+    if (!canvas || frameInFlight) return;
     frameInFlight = true;
     try {
         const room = getRoomKey();
@@ -144,4 +144,4 @@ setInterval(async () => {
         if (res.status === 200) await drawFrameBlob(await res.blob());
     } catch (e) {}
     finally { frameInFlight = false; }
-}, 450);
+}, 400);

@@ -386,15 +386,6 @@ public class BackendClient {
     public boolean uploadFrame(byte[] jpegBytes) {
         if (jpegBytes == null || jpegBytes.length == 0) return false;
 
-        if (isWsConnected()) {
-            try {
-                sendWsFrame(0x2, jpegBytes);
-                return true;
-            } catch (Throwable t) {
-                closeWebSocket();
-            }
-        }
-
         HttpURLConnection conn = null;
         try {
             URL url = new URL(baseUrl + "/api/frame/" + deviceId);
@@ -412,6 +403,7 @@ public class BackendClient {
             int code = conn.getResponseCode();
             return code >= 200 && code < 300;
         } catch (Exception e) {
+            Log.w(TAG, "Frame HTTP upload error: " + e.getMessage());
             return false;
         } finally {
             if (conn != null) conn.disconnect();

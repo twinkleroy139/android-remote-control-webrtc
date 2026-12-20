@@ -33,7 +33,7 @@ public class ScreenCaptureService extends Service {
     private static final String TAG = "NexusCapture";
     private static final String CHANNEL_ID = "nexus_agent_capture";
     private static final int NOTIFICATION_ID = 2001;
-    private static final long MIN_FRAME_INTERVAL_MS = 150L;
+    private static final long MIN_FRAME_INTERVAL_MS = 180L;
     private static final String BACKEND_BASE_URL = "https://android-remote-control-webrtc.onrender.com";
     private static final String PREFS_NAME = "nexus_agent_prefs";
     private static volatile boolean running = false;
@@ -79,9 +79,6 @@ public class ScreenCaptureService extends Service {
             activeRoomKey = roomKey;
             backendClient = new BackendClient(BACKEND_BASE_URL, activeRoomKey);
         }
-        if (!backendClient.isWsConnected()) {
-            backendClient.connectWebSocket();
-        }
     }
 
     @Override
@@ -90,7 +87,6 @@ public class ScreenCaptureService extends Service {
         ensureBackendClient(resolveRoomKey(null));
         uploadExecutor = Executors.newSingleThreadExecutor();
         ensureNotificationChannel();
-        Log.d(TAG, "ScreenCaptureService onCreate for room=" + activeRoomKey);
     }
 
     @Override
@@ -122,7 +118,6 @@ public class ScreenCaptureService extends Service {
             } catch (Throwable t) {
                 Log.e(TAG, "Failed to read DATA extra", t);
             }
-            Log.d(TAG, "onStartCommand resultCode=" + resultCode + " hasData=" + (data != null) + " room=" + activeRoomKey);
             if (resultCode == Activity.RESULT_OK && data != null) {
                 startProjection(resultCode, data);
             }
@@ -135,15 +130,9 @@ public class ScreenCaptureService extends Service {
 
         try {
             MediaProjectionManager mgr = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-            if (mgr == null) {
-                Log.e(TAG, "MediaProjectionManager is null");
-                return;
-            }
+            if (mgr == null) return;
             mediaProjection = mgr.getMediaProjection(resultCode, data);
-            if (mediaProjection == null) {
-                Log.e(TAG, "getMediaProjection returned null");
-                return;
-            }
+            if (mediaProjection == null) return;
 
             captureThread = new HandlerThread("NexusScreenCapture");
             captureThread.start();
@@ -152,7 +141,6 @@ public class ScreenCaptureService extends Service {
             projectionCallback = new MediaProjection.Callback() {
                 @Override
                 public void onStop() {
-                    Log.w(TAG, "MediaProjection stopped by system");
                     stopProjection();
                 }
             };
@@ -204,7 +192,7 @@ public class ScreenCaptureService extends Service {
                     }
 
                     ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                    cropped.compress(Bitmap.CompressFormat.JPEG, 55, baos);
+                    cropped.compress(Bitmap.CompressFormat.JPEG, 50, baos);
                     cropped.recycle();
                     final byte[] jpegBytes = baos.toByteArray();
 
@@ -212,7 +200,7 @@ public class ScreenCaptureService extends Service {
                         try {
                             ensureBackendClient(activeRoomKey);
                             boolean ok = backendClient.uploadFrame(jpegBytes);
-                            Log.d(TAG, "Frame uploaded=" + ok + " bytes=" + jpegBytes.length + " room=" + activeRoomKey);
+                            Log.d(TAG, "Frame uploaded=" + ok + " bytes=" + jpegBytes.length);
                         } catch (Exception ex) {
                             Log.e(TAG, "Upload error", ex);
                         } finally {
@@ -239,7 +227,6 @@ public class ScreenCaptureService extends Service {
                     null,
                     captureHandler
             );
-            Log.d(TAG, "VirtualDisplay created: " + targetWidth + "x" + targetHeight + " dpi=" + densityDpi + " vdNull=" + (virtualDisplay == null));
         } catch (Throwable t) {
             Log.e(TAG, "Failed to start projection", t);
         }
