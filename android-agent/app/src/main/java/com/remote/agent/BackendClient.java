@@ -36,7 +36,6 @@ public class BackendClient {
 
     private volatile Socket wsSocket;
     private volatile OutputStream wsOut;
-    private volatile Thread wsReaderThread;
     private final Object wsWriteLock = new Object();
     private final AtomicBoolean connecting = new AtomicBoolean(false);
     private final AtomicBoolean wsConnected = new AtomicBoolean(false);

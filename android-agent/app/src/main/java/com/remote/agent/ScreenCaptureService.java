@@ -33,6 +33,7 @@ public class ScreenCaptureService extends Service {
     private static final String TAG = "NexusCapture";
     private static final String CHANNEL_ID = "nexus_agent_capture";
     private static final int NOTIFICATION_ID = 2001;
+    private static final long MIN_FRAME_INTERVAL_MS = 140L;
     private static final String BACKEND_BASE_URL = "https://android-remote-control-webrtc.onrender.com";
     private static final String PREFS_NAME = "nexus_agent_prefs";
     private static volatile boolean running = false;
@@ -46,6 +47,7 @@ public class ScreenCaptureService extends Service {
     private BackendClient backendClient;
     private String activeRoomKey = "phone_1";
     private final AtomicBoolean uploading = new AtomicBoolean(false);
+    private volatile long lastFrameUploadMs = 0L;
     private MediaProjection.Callback projectionCallback;
 
     public static boolean isRunning() {
@@ -77,7 +79,9 @@ public class ScreenCaptureService extends Service {
             activeRoomKey = roomKey;
             backendClient = new BackendClient(BACKEND_BASE_URL, activeRoomKey);
         }
-        backendClient.connectWebSocket();
+        if (!backendClient.isWsConnected()) {
+            backendClient.connectWebSocket();
+        }
     }
 
     @Override
@@ -144,9 +148,15 @@ public class ScreenCaptureService extends Service {
                     image = reader.acquireLatestImage();
                     if (image == null) return;
 
+                    long now = System.currentTimeMillis();
+                    if (now - lastFrameUploadMs < MIN_FRAME_INTERVAL_MS) {
+                        return;
+                    }
+
                     if (!uploading.compareAndSet(false, true)) {
                         return;
                     }
+                    lastFrameUploadMs = now;
 
                     Image.Plane[] planes = image.getPlanes();
                     if (planes == null || planes.length == 0) {
@@ -178,7 +188,7 @@ public class ScreenCaptureService extends Service {
 
                     uploadExecutor.submit(() -> {
                         try {
-                            backendClient.connectWebSocket();
+                            ensureBackendClient(activeRoomKey);
                             boolean ok = backendClient.uploadFrame(jpegBytes);
                             Log.d(TAG, "Frame uploaded: " + ok + " (" + jpegBytes.length + " bytes)");
                         } catch (Exception ex) {
