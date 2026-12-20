@@ -35,7 +35,10 @@ public class MainActivity extends Activity {
     private String currentGmail = "";
     private String currentDeviceId = "phone_1";
     private String currentRoomKey = "phone_1";
-    private TextView statusLabel;
+
+    private TextView connectionBadge;
+    private TextView pairingInfoLabel;
+    private TextView servicesStatusLabel;
 
     public static String normalizeUserKey(String email) {
         if (email == null) return "";
@@ -69,16 +72,31 @@ public class MainActivity extends Activity {
         root.setPadding(pad, pad, pad, pad);
 
         TextView title = new TextView(this);
-        title.setText("NEXUS AGENT — USER PAIRING");
+        title.setText("NEXUS AGENT — LIVE MOBILE DASHBOARD");
         title.setTextColor(Color.parseColor("#22d3ee"));
         title.setTextSize(18f);
         root.addView(title);
 
-        statusLabel = new TextView(this);
-        statusLabel.setText("Room: " + currentRoomKey);
-        statusLabel.setTextColor(Color.parseColor("#94a3b8"));
-        statusLabel.setPadding(0, pad / 2, 0, pad);
-        root.addView(statusLabel);
+        connectionBadge = new TextView(this);
+        connectionBadge.setText("● DISCONNECTED");
+        connectionBadge.setTextColor(Color.parseColor("#fb7185"));
+        connectionBadge.setTextSize(14f);
+        connectionBadge.setPadding(0, pad / 2, 0, pad / 3);
+        root.addView(connectionBadge);
+
+        pairingInfoLabel = new TextView(this);
+        pairingInfoLabel.setTextColor(Color.parseColor("#e2e8f0"));
+        pairingInfoLabel.setTextSize(13f);
+        pairingInfoLabel.setPadding(0, 0, 0, pad / 3);
+        root.addView(pairingInfoLabel);
+
+        servicesStatusLabel = new TextView(this);
+        servicesStatusLabel.setTextColor(Color.parseColor("#94a3b8"));
+        servicesStatusLabel.setTextSize(12f);
+        servicesStatusLabel.setPadding(0, 0, 0, pad);
+        root.addView(servicesStatusLabel);
+
+        refreshMobileDashboardText();
 
         EditText gmailInput = new EditText(this);
         gmailInput.setHint("Gmail (e.g. twinkleroy@gmail.com)");
@@ -88,7 +106,7 @@ public class MainActivity extends Activity {
         root.addView(gmailInput);
 
         EditText deviceInput = new EditText(this);
-        deviceInput.setHint("Device ID (e.g. phone_1)");
+        deviceInput.setHint("Device ID (e.g. phone_1, phone_2)");
         deviceInput.setText(currentDeviceId);
         deviceInput.setTextColor(Color.WHITE);
         deviceInput.setHintTextColor(Color.parseColor("#64748b"));
@@ -117,7 +135,7 @@ public class MainActivity extends Activity {
             backendClient = new BackendClient(BACKEND_BASE_URL, currentRoomKey);
             attachCommandListener();
             backendClient.connectWebSocket();
-            statusLabel.setText("Room: " + currentRoomKey);
+            refreshMobileDashboardText();
             Toast.makeText(this, "Paired to " + currentRoomKey, Toast.LENGTH_SHORT).show();
         });
         root.addView(btnSave);
@@ -134,6 +152,38 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
         ));
+    }
+
+    private void refreshMobileDashboardText() {
+        final String shownGmail = currentGmail.isEmpty() ? "(Not set)" : currentGmail;
+        final boolean wsOk = backendClient != null && backendClient.isWsConnected();
+        final boolean accOk = InputInjectorService.getInstance() != null;
+        final boolean capOk = ScreenCaptureService.isRunning();
+
+        runOnUiThread(() -> {
+            if (connectionBadge != null) {
+                if (wsOk) {
+                    connectionBadge.setText("● CONNECTED TO WEB");
+                    connectionBadge.setTextColor(Color.parseColor("#34d399"));
+                } else {
+                    connectionBadge.setText("● CONNECTING / OFFLINE");
+                    connectionBadge.setTextColor(Color.parseColor("#fbbf24"));
+                }
+            }
+            if (pairingInfoLabel != null) {
+                pairingInfoLabel.setText(
+                        "Gmail: " + shownGmail +
+                        "\nDevice ID: " + currentDeviceId +
+                        "\nRoom: " + currentRoomKey
+                );
+            }
+            if (servicesStatusLabel != null) {
+                servicesStatusLabel.setText(
+                        "Accessibility: " + (accOk ? "ACTIVE" : "OFF") +
+                        "  |  Screen Capture: " + (capOk ? "RUNNING" : "STOPPED")
+                );
+            }
+        });
     }
 
     private void attachCommandListener() {
@@ -169,6 +219,7 @@ public class MainActivity extends Activity {
             boolean accReady = InputInjectorService.getInstance() != null;
             boolean capReady = ScreenCaptureService.isRunning();
             backendClient.sendHeartbeat(accReady, capReady);
+            refreshMobileDashboardText();
 
             if (!backendClient.isWsConnected()) {
                 String raw = backendClient.fetchNextCommand();
@@ -236,6 +287,7 @@ public class MainActivity extends Activity {
             } else {
                 startService(serviceIntent);
             }
+            refreshMobileDashboardText();
             Toast.makeText(this, "Remote Agent Active (" + currentRoomKey + ")", Toast.LENGTH_SHORT).show();
         }
     }

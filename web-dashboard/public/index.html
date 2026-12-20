@@ -78,6 +78,19 @@
         <main class="flex-1 p-4 overflow-y-auto">
             <!-- VIEW 1: Live Remote -->
             <div id="section-live" class="grid grid-cols-1 xl:grid-cols-12 gap-4">
+
+               
+                <div id="quick-device-switcher" class="xl:col-span-12 flex flex-wrap items-center justify-between gap-2 bg-slate-900/60 border border-slate-800 rounded-xl px-4 py-2.5 text-xs">
+                    <div class="flex flex-wrap items-center gap-2" id="quick-device-pills">
+                        <span class="text-slate-400">Paired Devices:</span>
+                        <span class="text-slate-500">Sign in with Gmail to load devices</span>
+                    </div>
+                    <button type="button" onclick="switchSection('devices')" class="px-3 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 font-semibold">
+        + Add / Manage Devices
+                    </button>
+                </div>
+
+
                 <section class="xl:col-span-5 flex flex-col items-center bg-slate-900/50 border border-slate-800 rounded-xl p-4">
                     <div class="relative w-full max-w-[360px] aspect-[9/19] bg-black rounded-3xl border-4 border-slate-800 shadow-2xl overflow-hidden flex flex-col items-center justify-center" id="viewport-container">
                         <video id="remote-video" class="w-full h-full object-contain pointer-events-none hidden" autoplay playsinline muted></video>
@@ -230,5 +243,15 @@
 
     <script src="assets/js/app.js"></script>
     <script>lucide.createIcons();</script>
+
+
+
+    <script src="assets/js/session-devices.js"></script>
+    <script src="assets/js/stream-viewer.js"></script>
+    <script src="assets/js/remote-controls.js"></script>
+    <script src="assets/js/app.js"></script>
+    <script>lucide.createIcons();</script>
+
+
 </body>
 </html>
