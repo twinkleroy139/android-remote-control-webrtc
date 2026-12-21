@@ -61,10 +61,11 @@ async function sendCommand(commandObj) {
     }
 
     try {
-        const res = await fetch(`${API_BASE_URL}/api/command`, {
+        const qs = ACTIVE_USER ? `?user=${encodeURIComponent(ACTIVE_USER)}` : "";
+        const res = await fetch(`${API_BASE_URL}/api/command${qs}`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ device_id: room, command: commandObj })
+            body: JSON.stringify({ device_id: room, user: ACTIVE_USER || undefined, command: commandObj })
         });
         const data = await res.json();
         appendLogLine(`[CMD QUEUED] ${JSON.stringify(commandObj)} -> ok=${Boolean(data.queued)}`, "text-cyan-400");
@@ -89,9 +90,10 @@ function executeShellCommand() {
 if (canvas) {
     function getPctCoords(e) {
         const rect = canvas.getBoundingClientRect();
+        if (!rect.width || !rect.height) return { xPct: 0, yPct: 0 };
         return {
-            xPct: Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100)),
-            yPct: Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100))
+            xPct: Math.max(0.5, Math.min(99.5, ((e.clientX - rect.left) / rect.width) * 100)),
+            yPct: Math.max(0.5, Math.min(99.5, ((e.clientY - rect.top) / rect.height) * 100))
         };
     }
 
@@ -106,31 +108,46 @@ if (canvas) {
     let dragStart = null;
     canvas.addEventListener("pointerdown", (e) => {
         if (!touchEnabled) return;
-        canvas.setPointerCapture(e.pointerId);
+        try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
         const { xPct, yPct } = getPctCoords(e);
-        dragStart = { xPct, yPct, time: performance.now() };
+        dragStart = { xPct, yPct, time: performance.now(), pointerId: e.pointerId };
         spawnRipple(xPct, yPct);
     });
 
     canvas.addEventListener("pointerup", (e) => {
         if (!touchEnabled || !dragStart) return;
+        try {
+            if (canvas.hasPointerCapture && canvas.hasPointerCapture(e.pointerId)) {
+                canvas.releasePointerCapture(e.pointerId);
+            }
+        } catch (_) {}
+
         const { xPct, yPct } = getPctCoords(e);
         const dist = Math.hypot(xPct - dragStart.xPct, yPct - dragStart.yPct);
         const duration = Math.round(performance.now() - dragStart.time);
-        spawnRipple(xPct, yPct);
+        const start = dragStart;
+        dragStart = null;
 
-        if (dist < 2.5) {
-            sendCommand({ type: "tap", x_pct: Number(xPct.toFixed(2)), y_pct: Number(yPct.toFixed(2)) });
+        if (dist < 4.5) {
+            sendCommand({
+                type: "tap",
+                x_pct: Number(start.xPct.toFixed(2)),
+                y_pct: Number(start.yPct.toFixed(2))
+            });
         } else {
+            spawnRipple(xPct, yPct);
             sendCommand({
                 type: "swipe",
-                x1_pct: Number(dragStart.xPct.toFixed(2)),
-                y1_pct: Number(dragStart.yPct.toFixed(2)),
+                x1_pct: Number(start.xPct.toFixed(2)),
+                y1_pct: Number(start.yPct.toFixed(2)),
                 x2_pct: Number(xPct.toFixed(2)),
                 y2_pct: Number(yPct.toFixed(2)),
-                duration_ms: Math.max(100, Math.min(duration || 220, 1200))
+                duration_ms: Math.max(140, Math.min(duration || 240, 1200))
             });
         }
+    });
+
+    canvas.addEventListener("pointercancel", () => {
         dragStart = null;
     });
 }

@@ -3,4 +3,8 @@ applyTouchButtonState();
 connectViewerWebSocket();
 pollDeviceStatus();
 loadUserDevices();
-setInterval(pollDeviceStatus, 3000);
+setInterval(() => {
+    if (!wsConnected) {
+        pollDeviceStatus();
+    }
+}, 4000);

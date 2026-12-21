@@ -55,18 +55,49 @@
             </button>
         </form>
 
+        <!-- Gmail + Device ID Verified Android APK Download -->
+        <div class="pt-3 border-t border-slate-800 space-y-2.5 text-xs">
+            <div class="flex items-center justify-between">
+                <span class="text-slate-300 font-bold">Android APK Download</span>
+                <span class="text-[10px] px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-cyan-400">Gmail + ID Verified</span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input id="apk-device-id" type="text" placeholder="Device ID (e.g. phone_1)"
+                       class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-slate-100 focus:outline-none focus:border-cyan-400">
+                <button id="apk-download-btn" type="button" onclick="verifyAndDownloadApk()"
+                        class="py-2 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition">
+                    Verify & Download APK
+                </button>
+            </div>
+
+            <div id="apk-status-msg" class="hidden p-2.5 rounded-lg text-[11px]"></div>
+        </div>
+
         <div class="pt-2 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
             <a href="index.html" class="hover:text-cyan-400 transition">Continue as Guest</a>
-            <span class="text-slate-500">Sign in to unlock APK download</span>
+            <span class="text-slate-500">Requires registered Gmail + Device ID</span>
         </div>
     </div>
 
     <script>
         const DB_URL = "https://android-remote-control-history-default-rtdb.firebaseio.com";
+        const API_URL = "https://android-remote-control-webrtc.onrender.com";
         let authMode = "login";
+
+        window.addEventListener("DOMContentLoaded", () => {
+            const savedEmail = localStorage.getItem("nexus_gmail_user");
+            const savedDevice = localStorage.getItem("nexus_device_id");
+            if (savedEmail) document.getElementById("auth-email").value = savedEmail;
+            if (savedDevice) document.getElementById("apk-device-id").value = savedDevice;
+        });
 
         function gmailKey(email) {
             return email.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+        }
+
+        function sanitizeDeviceId(devId) {
+            return (devId || "").trim().replace(/[^A-Za-z0-9_-]/g, "_");
         }
 
         async function hashPassword(text) {
@@ -102,11 +133,68 @@
             errBox.classList.remove("hidden");
         }
 
+        function showApkStatus(msg, isError = false) {
+            const box = document.getElementById("apk-status-msg");
+            box.innerText = msg;
+            box.className = isError
+                ? "p-2.5 rounded-lg text-[11px] bg-rose-950/70 border border-rose-800 text-rose-300"
+                : "p-2.5 rounded-lg text-[11px] bg-emerald-950/70 border border-emerald-800 text-emerald-300";
+            box.classList.remove("hidden");
+        }
+
+        async function verifyAndDownloadApk() {
+            const email = document.getElementById("auth-email").value.trim().toLowerCase();
+            const rawDeviceId = document.getElementById("apk-device-id").value;
+            const deviceId = sanitizeDeviceId(rawDeviceId);
+            const btn = document.getElementById("apk-download-btn");
+
+            if (!email || !email.endsWith("@gmail.com")) {
+                showApkStatus("Enter a valid @gmail.com address first.", true);
+                return;
+            }
+            if (!deviceId) {
+                showApkStatus("Enter your registered Device ID (e.g. phone_1).", true);
+                return;
+            }
+
+            btn.disabled = true;
+            btn.innerText = "Verifying...";
+
+            try {
+                const verifyRes = await fetch(
+                    `${API_URL}/api/apk/verify?user=${encodeURIComponent(email)}&device_id=${encodeURIComponent(deviceId)}`
+                );
+                const data = await verifyRes.json();
+
+                if (!verifyRes.ok || !data.verified || !data.download_url) {
+                    showApkStatus(data.detail || data.message || "Verification failed. Check Gmail and Device ID.", true);
+                    return;
+                }
+
+                localStorage.setItem("nexus_gmail_user", email);
+                localStorage.setItem("nexus_device_id", deviceId);
+                showApkStatus(`Verified ${email} + ${deviceId}. Starting APK download...`, false);
+
+                const link = document.createElement("a");
+                link.href = data.download_url;
+                link.download = data.filename || "app-debug.apk";
+                link.rel = "noopener";
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+            } catch (err) {
+                showApkStatus("Could not verify APK access: " + err.message, true);
+            } finally {
+                btn.disabled = false;
+                btn.innerText = "Verify & Download APK";
+            }
+        }
+
         async function handleAuthSubmit(e) {
             e.preventDefault();
             const email = document.getElementById("auth-email").value.trim().toLowerCase();
             const password = document.getElementById("auth-password").value;
-            const firstDevice = (document.getElementById("auth-device").value || "phone_1").trim() || "phone_1";
+            const firstDevice = sanitizeDeviceId(document.getElementById("auth-device").value || "phone_1") || "phone_1";
 
             if (!email.endsWith("@gmail.com")) {
                 showAuthError("Please enter a valid @gmail.com address.");

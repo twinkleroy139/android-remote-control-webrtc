@@ -4,6 +4,7 @@ let wsConnected = false;
 let reconnectTimer = null;
 let frameInFlight = false;
 let frameDrawing = false;
+let lastWsFrameAt = 0;
 
 const canvas = document.getElementById("stream-canvas");
 if (canvas) {
@@ -90,22 +91,35 @@ async function pollDeviceStatus() {
     }
 }
 
+function isViewerWsActive() {
+    return Boolean(
+        wsConnected &&
+        viewerWs &&
+        viewerWs.readyState === WebSocket.OPEN &&
+        (performance.now() - lastWsFrameAt) < 4000
+    );
+}
+
 function connectViewerWebSocket() {
     if (viewerWs && (viewerWs.readyState === WebSocket.OPEN || viewerWs.readyState === WebSocket.CONNECTING)) return;
     try {
         const room = getRoomKey();
-        viewerWs = new WebSocket(`${WS_BASE_URL}/ws/viewer/${encodeURIComponent(room)}`);
+        const userQuery = ACTIVE_USER ? `?user=${encodeURIComponent(ACTIVE_USER)}` : "";
+        viewerWs = new WebSocket(`${WS_BASE_URL}/ws/viewer/${encodeURIComponent(room)}${userQuery}`);
         viewerWs.binaryType = "blob";
         viewerWs.onopen = () => {
             wsConnected = true;
-            appendLogLine(`[WS] Live viewer connected for ${room}`, "text-emerald-400");
+            lastWsFrameAt = performance.now();
+            appendLogLine(`[WS] Live viewer connected for ${room} (HTTP frame polling paused)`, "text-emerald-400");
         };
         viewerWs.onmessage = async (event) => {
             if (event.data instanceof Blob) {
+                lastWsFrameAt = performance.now();
                 await drawFrameBlob(event.data);
                 return;
             }
             if (event.data instanceof ArrayBuffer) {
+                lastWsFrameAt = performance.now();
                 await drawFrameBlob(new Blob([event.data], { type: "image/jpeg" }));
                 return;
             }
@@ -130,18 +144,22 @@ function connectViewerWebSocket() {
 
 function reconnectViewerWebSocket() {
     wsConnected = false;
+    lastWsFrameAt = 0;
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     if (viewerWs) { try { viewerWs.close(); } catch (e) {} viewerWs = null; }
     connectViewerWebSocket();
 }
 
+// Fallback HTTP poll runs only when WebSocket is not open or no WS frame arrived recently
 setInterval(async () => {
     if (!canvas || frameInFlight) return;
+    if (viewerWs && viewerWs.readyState === WebSocket.OPEN && isViewerWsActive()) return;
     frameInFlight = true;
     try {
         const room = getRoomKey();
-        const res = await fetch(`${API_BASE_URL}/api/frame/${encodeURIComponent(room)}?t=${Date.now()}`, { cache: "no-store" });
+        const userQuery = ACTIVE_USER ? `&user=${encodeURIComponent(ACTIVE_USER)}` : "";
+        const res = await fetch(`${API_BASE_URL}/api/frame/${encodeURIComponent(room)}?t=${Date.now()}${userQuery}`, { cache: "no-store" });
         if (res.status === 200) await drawFrameBlob(await res.blob());
     } catch (e) {}
     finally { frameInFlight = false; }
-}, 400);
+}, 800);

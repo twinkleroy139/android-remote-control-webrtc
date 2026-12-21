@@ -1,7 +1,12 @@
-from fastapi import FastAPI, Request, Response, WebSocket
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+import os
+import re
 from typing import Any, Dict, Optional
+from urllib.parse import quote
+import httpx
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel
 from core.engine import EngineSession, make_room_key
 
 app = FastAPI(title="Nexus Remote Backend Engine")
@@ -15,6 +20,51 @@ app.add_middleware(
 )
 
 engine = EngineSession()
+
+FIREBASE_DB_URL = os.getenv(
+    "FIREBASE_DB_URL",
+    "https://android-remote-control-history-default-rtdb.firebaseio.com",
+).rstrip("/")
+
+APK_RELEASE_URL = os.getenv(
+    "APK_RELEASE_URL",
+    "https://github.com/twinkleroy139/android-remote-control-webrtc/releases/download/v0.1.0-alpha/app-debug.apk",
+)
+
+
+def normalize_gmail_key(email: str) -> str:
+    return re.sub(r"[^a-z0-9_-]", "_", email.strip().lower())
+
+
+def sanitize_device_id(device_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]", "_", device_id.strip())
+
+
+async def is_gmail_device_registered(email: str, device_id: str) -> bool:
+    clean_email = (email or "").strip().lower()
+    clean_dev = sanitize_device_id(device_id or "")
+    if not clean_email.endswith("@gmail.com") or not clean_dev:
+        return False
+
+    user_key = normalize_gmail_key(clean_email)
+    url = f"{FIREBASE_DB_URL}/users/{user_key}.json"
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        resp = await client.get(url)
+        if resp.status_code != 200:
+            return False
+        user_data = resp.json()
+
+    if not isinstance(user_data, dict):
+        return False
+
+    devices = user_data.get("devices")
+    if isinstance(devices, dict):
+        if clean_dev in devices:
+            return True
+        for dev_val in devices.values():
+            if isinstance(dev_val, dict) and sanitize_device_id(str(dev_val.get("device_id", ""))) == clean_dev:
+                return True
+    return False
 
 
 class HeartbeatPayload(BaseModel):
@@ -36,7 +86,48 @@ class CommandPayload(BaseModel):
 
 @app.get("/health")
 def health_check():
-    return {"status": "ONLINE", "version": "1.1.0"}
+    return {"status": "ONLINE", "version": "1.1.0", "ws_streaming": True}
+
+
+@app.get("/api/apk/verify")
+async def verify_apk_access(user: str, device_id: str):
+    clean_email = (user or "").strip().lower()
+    clean_dev = sanitize_device_id(device_id or "")
+    if not clean_email.endswith("@gmail.com"):
+        raise HTTPException(status_code=400, detail="Valid @gmail.com address is required.")
+    if not clean_dev:
+        raise HTTPException(status_code=400, detail="Device ID is required.")
+
+    verified = await is_gmail_device_registered(clean_email, clean_dev)
+    if not verified:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Device '{clean_dev}' is not registered under '{clean_email}'. Add it in your workspace first.",
+        )
+
+    download_url = (
+        f"/api/apk/download?user={quote(clean_email)}&device_id={quote(clean_dev)}"
+    )
+    return {
+        "verified": True,
+        "user": clean_email,
+        "device_id": clean_dev,
+        "filename": "app-debug.apk",
+        "download_url": download_url,
+    }
+
+
+@app.get("/api/apk/download")
+async def download_verified_apk(user: str, device_id: str):
+    clean_email = (user or "").strip().lower()
+    clean_dev = sanitize_device_id(device_id or "")
+    verified = await is_gmail_device_registered(clean_email, clean_dev)
+    if not verified:
+        raise HTTPException(
+            status_code=403,
+            detail="Unauthorized APK download: Gmail and Device ID must match a registered device.",
+        )
+    return RedirectResponse(url=APK_RELEASE_URL, status_code=302)
 
 
 @app.post("/api/heartbeat")
@@ -112,3 +203,6 @@ async def websocket_viewer(websocket: WebSocket, device_id: str, user: Optional[
 @app.websocket("/ws/signal/{device_id}")
 async def websocket_signaling(websocket: WebSocket, device_id: str, user: Optional[str] = None):
     await engine.handle_viewer_ws(websocket, device_id, user=user)
+
+
+    
