@@ -54,6 +54,7 @@ function syncSessionUI() {
     }
 }
 
+
 async function downloadVerifiedDashboardApk() {
     const btn = document.getElementById("header-download-apk");
     if (!ACTIVE_USER) {
@@ -73,20 +74,30 @@ async function downloadVerifiedDashboardApk() {
     }
 
     try {
-        const res = await fetch(
-            `${API_BASE_URL}/api/apk/verify?user=${encodeURIComponent(ACTIVE_USER)}&device_id=${encodeURIComponent(cleanDev)}`
-        );
+        const verifyUrl = `${API_BASE_URL}/api/apk/verify?user=${encodeURIComponent(ACTIVE_USER)}&device_id=${encodeURIComponent(cleanDev)}`;
+        const res = await fetch(verifyUrl, { cache: "no-store" });
         const data = await res.json();
+
         if (!res.ok || !data.verified) {
             appendLogLine(`[APK DENIED] ${data.detail || "Device not registered under this Gmail."}`, "text-rose-400");
             return;
         }
+
         const rawUrl = data.download_url || "";
         const targetUrl = /^https?:\/\//i.test(rawUrl)
             ? rawUrl
             : `${API_BASE_URL}${rawUrl.startsWith("/") ? rawUrl : `/api/apk/download?user=${encodeURIComponent(ACTIVE_USER)}&device_id=${encodeURIComponent(cleanDev)}`}`;
-        appendLogLine(`[APK VERIFIED] Starting download for ${ACTIVE_USER} (${cleanDev})...`, "text-emerald-400");
-        window.location.assign(targetUrl);
+
+        appendLogLine(`[APK VERIFIED] ${ACTIVE_USER} + ${cleanDev} -> opening ${targetUrl}`, "text-emerald-400");
+
+        const a = document.createElement("a");
+        a.href = targetUrl;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.download = data.filename || "app-debug.apk";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
     } catch (err) {
         appendLogLine(`[APK ERROR] ${err.message}`, "text-rose-400");
     } finally {
@@ -96,6 +107,9 @@ async function downloadVerifiedDashboardApk() {
         }
     }
 }
+
+
+
 
 function logoutUser() {
     ACTIVE_USER = "";
