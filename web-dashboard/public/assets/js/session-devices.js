@@ -54,6 +54,49 @@ function syncSessionUI() {
     }
 }
 
+async function downloadVerifiedDashboardApk() {
+    const btn = document.getElementById("header-download-apk");
+    if (!ACTIVE_USER) {
+        window.location.href = "login.html";
+        return;
+    }
+    const cleanDev = (DEVICE_ID || "").trim().replace(/[^A-Za-z0-9_-]/g, "_");
+    if (!cleanDev) {
+        appendLogLine("[APK] Select or add a registered Device ID before downloading APK.", "text-amber-300");
+        return;
+    }
+
+    const prevText = btn ? btn.innerText : "Download APK";
+    if (btn) {
+        btn.disabled = true;
+        btn.innerText = "Verifying...";
+    }
+
+    try {
+        const res = await fetch(
+            `${API_BASE_URL}/api/apk/verify?user=${encodeURIComponent(ACTIVE_USER)}&device_id=${encodeURIComponent(cleanDev)}`
+        );
+        const data = await res.json();
+        if (!res.ok || !data.verified) {
+            appendLogLine(`[APK DENIED] ${data.detail || "Device not registered under this Gmail."}`, "text-rose-400");
+            return;
+        }
+        const rawUrl = data.download_url || "";
+        const targetUrl = /^https?:\/\//i.test(rawUrl)
+            ? rawUrl
+            : `${API_BASE_URL}${rawUrl.startsWith("/") ? rawUrl : `/api/apk/download?user=${encodeURIComponent(ACTIVE_USER)}&device_id=${encodeURIComponent(cleanDev)}`}`;
+        appendLogLine(`[APK VERIFIED] Starting download for ${ACTIVE_USER} (${cleanDev})...`, "text-emerald-400");
+        window.location.assign(targetUrl);
+    } catch (err) {
+        appendLogLine(`[APK ERROR] ${err.message}`, "text-rose-400");
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerText = prevText;
+        }
+    }
+}
+
 function logoutUser() {
     ACTIVE_USER = "";
     localStorage.removeItem("nexus_gmail_user");

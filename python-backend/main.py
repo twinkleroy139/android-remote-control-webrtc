@@ -26,6 +26,11 @@ FIREBASE_DB_URL = os.getenv(
     "https://android-remote-control-history-default-rtdb.firebaseio.com",
 ).rstrip("/")
 
+BACKEND_PUBLIC_URL = os.getenv(
+    "BACKEND_PUBLIC_URL",
+    "https://android-remote-control-webrtc.onrender.com",
+).rstrip("/")
+
 APK_RELEASE_URL = os.getenv(
     "APK_RELEASE_URL",
     "https://github.com/twinkleroy139/android-remote-control-webrtc/releases/download/v0.1.0-alpha/app-debug.apk",
@@ -106,7 +111,7 @@ async def verify_apk_access(user: str, device_id: str):
         )
 
     download_url = (
-        f"/api/apk/download?user={quote(clean_email)}&device_id={quote(clean_dev)}"
+        f"{BACKEND_PUBLIC_URL}/api/apk/download?user={quote(clean_email)}&device_id={quote(clean_dev)}"
     )
     return {
         "verified": True,
@@ -203,6 +208,7 @@ async def websocket_viewer(websocket: WebSocket, device_id: str, user: Optional[
 @app.websocket("/ws/signal/{device_id}")
 async def websocket_signaling(websocket: WebSocket, device_id: str, user: Optional[str] = None):
     await engine.handle_viewer_ws(websocket, device_id, user=user)
+
 
 
     

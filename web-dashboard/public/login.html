@@ -100,6 +100,14 @@
             return (devId || "").trim().replace(/[^A-Za-z0-9_-]/g, "_");
         }
 
+        function resolveFullDownloadUrl(rawUrl, email, deviceId) {
+            if (rawUrl && /^https?:\/\//i.test(rawUrl)) return rawUrl;
+            const pathPart = rawUrl && rawUrl.startsWith("/")
+                ? rawUrl
+                : `/api/apk/download?user=${encodeURIComponent(email)}&device_id=${encodeURIComponent(deviceId)}`;
+            return `${API_URL}${pathPart}`;
+        }
+
         async function hashPassword(text) {
             const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
             return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
@@ -166,22 +174,17 @@
                 );
                 const data = await verifyRes.json();
 
-                if (!verifyRes.ok || !data.verified || !data.download_url) {
+                if (!verifyRes.ok || !data.verified) {
                     showApkStatus(data.detail || data.message || "Verification failed. Check Gmail and Device ID.", true);
                     return;
                 }
 
                 localStorage.setItem("nexus_gmail_user", email);
                 localStorage.setItem("nexus_device_id", deviceId);
+                const fullDownloadUrl = resolveFullDownloadUrl(data.download_url, email, deviceId);
                 showApkStatus(`Verified ${email} + ${deviceId}. Starting APK download...`, false);
 
-                const link = document.createElement("a");
-                link.href = data.download_url;
-                link.download = data.filename || "app-debug.apk";
-                link.rel = "noopener";
-                document.body.appendChild(link);
-                link.click();
-                link.remove();
+                window.location.assign(fullDownloadUrl);
             } catch (err) {
                 showApkStatus("Could not verify APK access: " + err.message, true);
             } finally {
