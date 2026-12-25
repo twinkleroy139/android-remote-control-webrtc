@@ -2,150 +2,198 @@ package com.remote.agent;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.content.Intent;
 import android.graphics.Path;
-import android.os.Handler;
-import android.os.Looper;
-import android.util.Log;
+import android.media.AudioManager;
+import android.os.Build;
+import android.os.PowerManager;
+import android.util.DisplayMetrics;
 import android.view.accessibility.AccessibilityEvent;
 
+import org.json.JSONObject;
+
 public class InputInjectorService extends AccessibilityService {
-    private static final String TAG = "NexusInput";
     private static InputInjectorService instance;
-    private static final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     public static InputInjectorService getInstance() {
         return instance;
+    }
+
+    public static boolean isServiceRunning() {
+        return instance != null;
     }
 
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
-        Log.d(TAG, "InputInjectorService connected");
+    }
+
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+    }
+
+    @Override
+    public void onInterrupt() {
     }
 
     @Override
     public void onDestroy() {
-        super.onDestroy();
         if (instance == this) {
             instance = null;
         }
+        super.onDestroy();
     }
 
-    private static float clampCoord(float val, int maxPx) {
-        if (maxPx <= 4) return Math.max(1f, val);
-        return Math.max(2f, Math.min(val, maxPx - 2f));
+    private int[] getScreenSize() {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int w = Math.max(1, dm.widthPixels);
+        int h = Math.max(1, dm.heightPixels);
+        return new int[]{w, h};
     }
 
-    public static void injectTap(float x, float y) {
-        final InputInjectorService svc = instance;
-        if (svc == null) {
-            Log.w(TAG, "injectTap skipped: AccessibilityService not connected");
-            return;
-        }
-        mainHandler.post(() -> {
-            try {
-                int w = svc.getResources().getDisplayMetrics().widthPixels;
-                int h = svc.getResources().getDisplayMetrics().heightPixels;
-                float cx = clampCoord(x, w);
-                float cy = clampCoord(y, h);
-
-                Path path = new Path();
-                path.moveTo(cx, cy);
-                GestureDescription.StrokeDescription stroke =
-                        new GestureDescription.StrokeDescription(path, 0, 120);
-                GestureDescription.Builder builder = new GestureDescription.Builder();
-                builder.addStroke(stroke);
-
-                boolean dispatched = svc.dispatchGesture(builder.build(), new GestureResultCallback() {
-                    @Override
-                    public void onCompleted(GestureDescription gestureDescription) {
-                        Log.d(TAG, "injectTap completed at (" + cx + "," + cy + ")");
-                    }
-
-                    @Override
-                    public void onCancelled(GestureDescription gestureDescription) {
-                        Log.w(TAG, "injectTap CANCELLED at (" + cx + "," + cy + ")");
-                    }
-                }, null);
-                Log.d(TAG, "injectTap (" + cx + "," + cy + ") dispatched=" + dispatched);
-            } catch (Throwable t) {
-                Log.e(TAG, "injectTap failed", t);
-            }
-        });
+    private float clampPct(double pct) {
+        double v = Math.max(0.5, Math.min(99.5, pct));
+        return (float) (v / 100.0);
     }
 
-    public static void injectSwipe(float x1, float y1, float x2, float y2, long durationMs) {
-        final InputInjectorService svc = instance;
-        if (svc == null) {
-            Log.w(TAG, "injectSwipe skipped: AccessibilityService not connected");
-            return;
-        }
-        final long safeDuration = Math.max(150L, Math.min(durationMs, 1500L));
-        mainHandler.post(() -> {
-            try {
-                int w = svc.getResources().getDisplayMetrics().widthPixels;
-                int h = svc.getResources().getDisplayMetrics().heightPixels;
-                float sx1 = clampCoord(x1, w);
-                float sy1 = clampCoord(y1, h);
-                float sx2 = clampCoord(x2, w);
-                float sy2 = clampCoord(y2, h);
+    public boolean performTapPct(double xPct, double yPct) {
+        int[] size = getScreenSize();
+        float x = clampPct(xPct) * size[0];
+        float y = clampPct(yPct) * size[1];
 
-                Path path = new Path();
-                path.moveTo(sx1, sy1);
-                path.lineTo(sx2, sy2);
-                GestureDescription.StrokeDescription stroke =
-                        new GestureDescription.StrokeDescription(path, 0, safeDuration);
-                GestureDescription.Builder builder = new GestureDescription.Builder();
-                builder.addStroke(stroke);
+        Path path = new Path();
+        path.moveTo(x, y);
+        path.lineTo(x + 1f, y + 1f);
 
-                boolean dispatched = svc.dispatchGesture(builder.build(), new GestureResultCallback() {
-                    @Override
-                    public void onCompleted(GestureDescription gestureDescription) {
-                        Log.d(TAG, "injectSwipe completed");
-                    }
-
-                    @Override
-                    public void onCancelled(GestureDescription gestureDescription) {
-                        Log.w(TAG, "injectSwipe CANCELLED");
-                    }
-                }, null);
-                Log.d(TAG, "injectSwipe dispatched=" + dispatched);
-            } catch (Throwable t) {
-                Log.e(TAG, "injectSwipe failed", t);
-            }
-        });
+        GestureDescription.StrokeDescription stroke =
+                new GestureDescription.StrokeDescription(path, 0L, 65L);
+        GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+        return dispatchGesture(gesture, null, null);
     }
 
-    public static void performKeyAction(String key) {
-        final InputInjectorService svc = instance;
-        if (svc == null || key == null) return;
-        mainHandler.post(() -> {
-            try {
-                switch (key.toUpperCase()) {
-                    case "BACK":
-                        svc.performGlobalAction(GLOBAL_ACTION_BACK);
-                        break;
-                    case "HOME":
-                        svc.performGlobalAction(GLOBAL_ACTION_HOME);
-                        break;
-                    case "RECENTS":
-                        svc.performGlobalAction(GLOBAL_ACTION_RECENTS);
-                        break;
-                    default:
-                        break;
+    public boolean performSwipePct(double x1Pct, double y1Pct, double x2Pct, double y2Pct, long durationMs) {
+        int[] size = getScreenSize();
+        float x1 = clampPct(x1Pct) * size[0];
+        float y1 = clampPct(y1Pct) * size[1];
+        float x2 = clampPct(x2Pct) * size[0];
+        float y2 = clampPct(y2Pct) * size[1];
+
+        Path path = new Path();
+        path.moveTo(x1, y1);
+        path.lineTo(x2, y2);
+
+        long dur = Math.max(140L, Math.min(durationMs > 0 ? durationMs : 240L, 1200L));
+        GestureDescription.StrokeDescription stroke =
+                new GestureDescription.StrokeDescription(path, 0L, dur);
+        GestureDescription gesture = new GestureDescription.Builder().addStroke(stroke).build();
+        return dispatchGesture(gesture, null, null);
+    }
+
+    public boolean performKeyAction(String key) {
+        if (key == null) return false;
+        String k = key.trim().toUpperCase();
+        switch (k) {
+            case "BACK":
+                return performGlobalAction(GLOBAL_ACTION_BACK);
+            case "HOME":
+                return performGlobalAction(GLOBAL_ACTION_HOME);
+            case "RECENTS":
+                return performGlobalAction(GLOBAL_ACTION_RECENTS);
+            case "POWER":
+                return performPowerAction("POWER_MENU");
+            case "VOL_UP": {
+                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                if (am != null) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+                    return true;
                 }
-            } catch (Throwable t) {
-                Log.e(TAG, "performKeyAction failed", t);
+                return false;
             }
-        });
+            case "VOL_DOWN": {
+                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                if (am != null) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
+                    return true;
+                }
+                return false;
+            }
+            default:
+                return false;
+        }
     }
 
-    @Override
-    public void onAccessibilityEvent(AccessibilityEvent event) {}
+    public boolean performPowerAction(String action) {
+        if (action == null) return false;
+        String act = action.trim().toUpperCase();
+        switch (act) {
+            case "LOCK_SCREEN":
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    return performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
+                }
+                return false;
+            case "POWER_MENU":
+                return performGlobalAction(GLOBAL_ACTION_POWER_DIALOG);
+            case "WAKE_SCREEN": {
+                try {
+                    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                    if (pm != null) {
+                        @SuppressWarnings("deprecation")
+                        PowerManager.WakeLock wl = pm.newWakeLock(
+                                PowerManager.FULL_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP | PowerManager.ON_AFTER_RELEASE,
+                                "nexus:wake_screen"
+                        );
+                        wl.acquire(2500L);
+                        return true;
+                    }
+                } catch (Exception ignored) {}
+                return false;
+            }
+            default:
+                return false;
+        }
+    }
 
-    @Override
-    public void onInterrupt() {
-        Log.w(TAG, "InputInjectorService interrupted");
+    public boolean launchAppByPackage(String packageName) {
+        if (packageName == null || packageName.trim().isEmpty()) return false;
+        try {
+            Intent launch = getPackageManager().getLaunchIntentForPackage(packageName.trim());
+            if (launch == null) return false;
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(launch);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public void executeCommandJson(JSONObject cmd) {
+        if (cmd == null) return;
+        String type = cmd.optString("type", "").toLowerCase();
+        switch (type) {
+            case "tap":
+                performTapPct(cmd.optDouble("x_pct", 50.0), cmd.optDouble("y_pct", 50.0));
+                break;
+            case "swipe":
+                performSwipePct(
+                        cmd.optDouble("x1_pct", 50.0),
+                        cmd.optDouble("y1_pct", 70.0),
+                        cmd.optDouble("x2_pct", 50.0),
+                        cmd.optDouble("y2_pct", 30.0),
+                        cmd.optLong("duration_ms", 240L)
+                );
+                break;
+            case "key":
+                performKeyAction(cmd.optString("key", ""));
+                break;
+            case "power":
+                performPowerAction(cmd.optString("action", ""));
+                break;
+            case "launch_app":
+                launchAppByPackage(cmd.optString("package", ""));
+                break;
+            default:
+                break;
+        }
     }
 }

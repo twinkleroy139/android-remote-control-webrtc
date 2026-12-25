@@ -5,9 +5,8 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
-import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
@@ -21,21 +20,21 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.util.DisplayMetrics;
-import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.ByteBuffer;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ScreenCaptureService extends Service {
-    private static final String TAG = "NexusCapture";
-    private static final String CHANNEL_ID = "nexus_agent_capture";
-    private static final int NOTIFICATION_ID = 2001;
-    private static final long MIN_FRAME_INTERVAL_MS = 180L;
-    private static final String BACKEND_BASE_URL = "https://android-remote-control-webrtc.onrender.com";
-    private static final String PREFS_NAME = "nexus_agent_prefs";
+    public static final String EXTRA_RESULT_CODE = "result_code";
+    public static final String EXTRA_DATA_INTENT = "data_intent";
+    public static final String EXTRA_DEVICE_ID = "device_id";
+    public static final String EXTRA_GMAIL = "gmail";
+    public static final String EXTRA_API_URL = "api_url";
+
+    private static final String CHANNEL_ID = "nexus_capture_channel";
     private static volatile boolean running = false;
 
     private MediaProjection mediaProjection;
@@ -43,196 +42,162 @@ public class ScreenCaptureService extends Service {
     private ImageReader imageReader;
     private HandlerThread captureThread;
     private Handler captureHandler;
-    private ExecutorService uploadExecutor;
-    private BackendClient backendClient;
-    private String activeRoomKey = "phone_1";
-    private final AtomicBoolean uploading = new AtomicBoolean(false);
-    private volatile long lastFrameUploadMs = 0L;
-    private MediaProjection.Callback projectionCallback;
+    private volatile long lastUploadMs = 0L;
 
     public static boolean isRunning() {
         return running;
     }
 
-    private String resolveRoomKey(Intent intent) {
-        if (intent != null) {
-            String fromIntent = intent.getStringExtra("ROOM_KEY");
-            if (fromIntent != null && !fromIntent.trim().isEmpty()) {
-                return fromIntent.trim();
-            }
-        }
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        String savedRoom = prefs.getString("room_key", "");
-        if (savedRoom != null && !savedRoom.trim().isEmpty()) {
-            return savedRoom.trim();
-        }
-        String gmail = prefs.getString("gmail", "");
-        String dev = prefs.getString("device_id", "phone_1");
-        return MainActivity.buildRoomKey(gmail, dev);
-    }
-
-    private void ensureBackendClient(String roomKey) {
-        if (backendClient == null || !roomKey.equals(activeRoomKey)) {
-            if (backendClient != null) {
-                backendClient.closeWebSocket();
-            }
-            activeRoomKey = roomKey;
-            backendClient = new BackendClient(BACKEND_BASE_URL, activeRoomKey);
-        }
-    }
-
     @Override
     public void onCreate() {
         super.onCreate();
-        ensureBackendClient(resolveRoomKey(null));
-        uploadExecutor = Executors.newSingleThreadExecutor();
-        ensureNotificationChannel();
+        createChannel();
+        captureThread = new HandlerThread("NexusCaptureThread");
+        captureThread.start();
+        captureHandler = new Handler(captureThread.getLooper());
+    }
+
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                NotificationChannel ch = new NotificationChannel(
+                        CHANNEL_ID, "Nexus Screen Capture", NotificationManager.IMPORTANCE_LOW
+                );
+                nm.createNotificationChannel(ch);
+            }
+        }
+    }
+
+    private Notification buildNotification() {
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, CHANNEL_ID)
+                : new Notification.Builder(this);
+        return builder
+                .setContentTitle("Nexus Agent")
+                .setContentText("Live screen stream active")
+                .setSmallIcon(android.R.drawable.ic_menu_camera)
+                .setOngoing(true)
+                .build();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        running = true;
-        ensureBackendClient(resolveRoomKey(intent));
-        Notification notification = buildNotification();
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-            } else {
-                startForeground(NOTIFICATION_ID, notification);
-            }
-        } catch (Throwable t) {
-            Log.e(TAG, "startForeground failed", t);
+        startForeground(101, buildNotification());
+        if (intent == null) {
+            stopSelf();
+            return START_NOT_STICKY;
         }
 
-        if (intent != null) {
-            int resultCode = intent.getIntExtra("RESULT_CODE", Activity.RESULT_CANCELED);
-            Intent data = null;
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    data = intent.getParcelableExtra("DATA", Intent.class);
-                } else {
-                    @SuppressWarnings("deprecation")
-                    Intent legacyData = intent.getParcelableExtra("DATA");
-                    data = legacyData;
-                }
-            } catch (Throwable t) {
-                Log.e(TAG, "Failed to read DATA extra", t);
-            }
-            if (resultCode == Activity.RESULT_OK && data != null) {
-                startProjection(resultCode, data);
-            }
+        int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED);
+        Intent data = intent.getParcelableExtra(EXTRA_DATA_INTENT);
+        String deviceId = BackendClient.sanitizeDeviceId(intent.getStringExtra(EXTRA_DEVICE_ID));
+        String gmail = intent.getStringExtra(EXTRA_GMAIL);
+        String apiUrl = intent.getStringExtra(EXTRA_API_URL);
+        if (apiUrl == null || apiUrl.trim().isEmpty()) {
+            apiUrl = "https://android-remote-control-webrtc.onrender.com";
         }
+        final String baseApi = apiUrl.endsWith("/") ? apiUrl.substring(0, apiUrl.length() - 1) : apiUrl;
+        final String cleanGmail = gmail == null ? "" : gmail.trim().toLowerCase();
+
+        MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        if (mpm == null || data == null || resultCode != Activity.RESULT_OK) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        stopProjection();
+        mediaProjection = mpm.getMediaProjection(resultCode, data);
+        if (mediaProjection == null) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int width = Math.max(240, dm.widthPixels / 2);
+        int height = Math.max(400, dm.heightPixels / 2);
+        int density = dm.densityDpi;
+
+        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+        virtualDisplay = mediaProjection.createVirtualDisplay(
+                "NexusVirtualDisplay",
+                width,
+                height,
+                density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader.getSurface(),
+                null,
+                captureHandler
+        );
+
+        running = true;
+        imageReader.setOnImageAvailableListener(reader -> {
+            Image image = null;
+            try {
+                image = reader.acquireLatestImage();
+                if (image == null) return;
+
+                long now = System.currentTimeMillis();
+                if (now - lastUploadMs < 240L) {
+                    return;
+                }
+                lastUploadMs = now;
+
+                Image.Plane[] planes = image.getPlanes();
+                ByteBuffer buffer = planes[0].getBuffer();
+                int pixelStride = planes[0].getPixelStride();
+                int rowStride = planes[0].getRowStride();
+                int rowPadding = rowStride - pixelStride * width;
+
+                Bitmap rawBmp = Bitmap.createBitmap(
+                        width + rowPadding / pixelStride,
+                        height,
+                        Bitmap.Config.ARGB_8888
+                );
+                rawBmp.copyPixelsFromBuffer(buffer);
+                Bitmap cropped = Bitmap.createBitmap(rawBmp, 0, 0, width, height);
+                rawBmp.recycle();
+
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                cropped.compress(Bitmap.CompressFormat.JPEG, 55, baos);
+                cropped.recycle();
+                byte[] jpeg = baos.toByteArray();
+
+                MainActivity activeMain = MainActivity.getInstance();
+                if (activeMain != null && activeMain.isClientWsOpen()) {
+                    activeMain.sendLiveFrame(jpeg);
+                } else {
+                    uploadFrameHttp(baseApi, deviceId, cleanGmail, jpeg);
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (image != null) image.close();
+            }
+        }, captureHandler);
+
         return START_STICKY;
     }
 
-    private void startProjection(int resultCode, Intent data) {
-        stopProjection();
-
+    private void uploadFrameHttp(String baseApi, String deviceId, String gmail, byte[] jpeg) {
         try {
-            MediaProjectionManager mgr = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-            if (mgr == null) return;
-            mediaProjection = mgr.getMediaProjection(resultCode, data);
-            if (mediaProjection == null) return;
-
-            captureThread = new HandlerThread("NexusScreenCapture");
-            captureThread.start();
-            captureHandler = new Handler(captureThread.getLooper());
-
-            projectionCallback = new MediaProjection.Callback() {
-                @Override
-                public void onStop() {
-                    stopProjection();
-                }
-            };
-            mediaProjection.registerCallback(projectionCallback, captureHandler);
-
-            DisplayMetrics dm = getResources().getDisplayMetrics();
-            final int targetWidth = 360;
-            final int targetHeight = Math.max(640, (int) ((dm.heightPixels * 1.0f / Math.max(1, dm.widthPixels)) * targetWidth));
-            int densityDpi = dm.densityDpi > 0 ? dm.densityDpi : 240;
-
-            imageReader = ImageReader.newInstance(targetWidth, targetHeight, PixelFormat.RGBA_8888, 2);
-            imageReader.setOnImageAvailableListener(reader -> {
-                Image image = null;
-                try {
-                    image = reader.acquireLatestImage();
-                    if (image == null) return;
-
-                    long now = System.currentTimeMillis();
-                    if (now - lastFrameUploadMs < MIN_FRAME_INTERVAL_MS) {
-                        return;
-                    }
-
-                    if (!uploading.compareAndSet(false, true)) {
-                        return;
-                    }
-                    lastFrameUploadMs = now;
-
-                    Image.Plane[] planes = image.getPlanes();
-                    if (planes == null || planes.length == 0) {
-                        uploading.set(false);
-                        return;
-                    }
-
-                    Image.Plane plane = planes[0];
-                    ByteBuffer buffer = plane.getBuffer();
-                    buffer.rewind();
-
-                    int pixelStride = plane.getPixelStride();
-                    int rowStride = plane.getRowStride();
-                    int rowPadding = Math.max(0, rowStride - pixelStride * targetWidth);
-                    int paddedWidth = targetWidth + (pixelStride > 0 ? rowPadding / pixelStride : 0);
-
-                    Bitmap rawBitmap = Bitmap.createBitmap(paddedWidth, targetHeight, Bitmap.Config.ARGB_8888);
-                    rawBitmap.copyPixelsFromBuffer(buffer);
-
-                    Bitmap cropped = Bitmap.createBitmap(rawBitmap, 0, 0, targetWidth, targetHeight);
-                    if (cropped != rawBitmap) {
-                        rawBitmap.recycle();
-                    }
-
-                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                    cropped.compress(Bitmap.CompressFormat.JPEG, 50, baos);
-                    cropped.recycle();
-                    final byte[] jpegBytes = baos.toByteArray();
-
-                    uploadExecutor.submit(() -> {
-                        try {
-                            ensureBackendClient(activeRoomKey);
-                            boolean ok = backendClient.uploadFrame(jpegBytes);
-                            Log.d(TAG, "Frame uploaded=" + ok + " bytes=" + jpegBytes.length);
-                        } catch (Exception ex) {
-                            Log.e(TAG, "Upload error", ex);
-                        } finally {
-                            uploading.set(false);
-                        }
-                    });
-                } catch (Throwable t) {
-                    Log.e(TAG, "Frame capture error", t);
-                    uploading.set(false);
-                } finally {
-                    if (image != null) {
-                        image.close();
-                    }
-                }
-            }, captureHandler);
-
-            virtualDisplay = mediaProjection.createVirtualDisplay(
-                    "NexusVirtualDisplay",
-                    targetWidth,
-                    targetHeight,
-                    densityDpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    imageReader.getSurface(),
-                    null,
-                    captureHandler
-            );
-        } catch (Throwable t) {
-            Log.e(TAG, "Failed to start projection", t);
-        }
+            String q = gmail.isEmpty() ? "" : ("?user=" + java.net.URLEncoder.encode(gmail, "UTF-8"));
+            URL url = new URL(baseApi + "/api/frame/" + deviceId + q);
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(4000);
+            conn.setReadTimeout(4000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "image/jpeg");
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(jpeg);
+            }
+            conn.getResponseCode();
+            conn.disconnect();
+        } catch (Exception ignored) {}
     }
 
     private void stopProjection() {
+        running = false;
         if (virtualDisplay != null) {
             try { virtualDisplay.release(); } catch (Exception ignored) {}
             virtualDisplay = null;
@@ -242,56 +207,19 @@ public class ScreenCaptureService extends Service {
             imageReader = null;
         }
         if (mediaProjection != null) {
-            try {
-                if (projectionCallback != null) {
-                    mediaProjection.unregisterCallback(projectionCallback);
-                }
-                mediaProjection.stop();
-            } catch (Exception ignored) {}
+            try { mediaProjection.stop(); } catch (Exception ignored) {}
             mediaProjection = null;
-        }
-        if (captureThread != null) {
-            try { captureThread.quitSafely(); } catch (Exception ignored) {}
-            captureThread = null;
         }
     }
 
     @Override
     public void onDestroy() {
-        running = false;
         stopProjection();
-        if (backendClient != null) {
-            backendClient.closeWebSocket();
-        }
-        if (uploadExecutor != null) {
-            uploadExecutor.shutdownNow();
+        if (captureThread != null) {
+            try { captureThread.quitSafely(); } catch (Exception ignored) {}
+            captureThread = null;
         }
         super.onDestroy();
-    }
-
-    private void ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID,
-                    "Nexus Agent Screen Service",
-                    NotificationManager.IMPORTANCE_LOW
-            );
-            NotificationManager mgr = getSystemService(NotificationManager.class);
-            if (mgr != null) {
-                mgr.createNotificationChannel(channel);
-            }
-        }
-    }
-
-    private Notification buildNotification() {
-        Notification.Builder builder = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-                ? new Notification.Builder(this, CHANNEL_ID)
-                : new Notification.Builder(this);
-        return builder
-                .setContentTitle("Nexus Agent")
-                .setContentText("Screen service ready (" + activeRoomKey + ")")
-                .setSmallIcon(android.R.drawable.ic_menu_camera)
-                .build();
     }
 
     @Override

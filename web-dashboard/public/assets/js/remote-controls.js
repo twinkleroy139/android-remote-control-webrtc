@@ -1,4 +1,5 @@
-﻿let touchEnabled = true;
+﻿// remote-controls.js
+let touchEnabled = true;
 
 function applyTouchButtonState() {
     const btn = document.getElementById("touch-toggle-btn");
@@ -48,6 +49,11 @@ function spawnRipple(xPct, yPct) {
 }
 
 async function sendCommand(commandObj) {
+    if (!isVerifiedGmailSession()) {
+        appendLogLine("[LOCKED PREVIEW] Sign in with a verified @gmail.com account to send live commands.", "text-amber-300");
+        return;
+    }
+
     const cleanDev = (DEVICE_ID || "ANDROID_AGENT_01").trim();
     const payload = {
         type: "command",

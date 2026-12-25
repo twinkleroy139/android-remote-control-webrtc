@@ -15,6 +15,10 @@ function getRoomKey() {
     return ACTIVE_USER ? `${gmailToKey(ACTIVE_USER)}__${DEVICE_ID}` : DEVICE_ID;
 }
 
+function isVerifiedGmailSession() {
+    return Boolean(ACTIVE_USER && ACTIVE_USER.endsWith("@gmail.com"));
+}
+
 function appendLogLine(text, colorClass = "text-emerald-400") {
     ["terminal-output", "live-event-log"].forEach(id => {
         const box = document.getElementById(id);
@@ -52,6 +56,11 @@ function syncSessionUI() {
         if (logoutBtn) logoutBtn.classList.add("hidden");
         if (dlBtn) dlBtn.classList.add("hidden");
         if (ownerNote) ownerNote.innerText = "Sign in with Gmail to unlock APK download and sync devices.";
+    }
+
+    const fakeBanner = document.getElementById("guest-fake-dashboard-banner");
+    if (fakeBanner) {
+        fakeBanner.classList.toggle("hidden", isVerifiedGmailSession());
     }
 }
 

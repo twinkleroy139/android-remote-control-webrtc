@@ -1,412 +1,216 @@
 package com.remote.agent;
 
+import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
 
-import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
-import java.io.BufferedReader;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
+import org.json.JSONObject;
+
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
-import java.net.InetSocketAddress;
-import java.net.Socket;
-import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.SecureRandom;
-import java.util.Base64;
-import java.util.Locale;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.TimeUnit;
 
-import javax.net.ssl.SSLSocketFactory;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.WebSocket;
+import okhttp3.WebSocketListener;
+import okio.ByteString;
 
 public class BackendClient {
-    private static final String TAG = "NexusBackend";
-    private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    private static final String TAG = "NexusBackendClient";
 
-    private final String baseUrl;
+    public interface Listener {
+        void onWsOpen(String roomKey);
+        void onWsClosed(String roomKey, String reason);
+        void onCommandReceived(JSONObject command);
+        void onTestResult(boolean ok, String detail);
+    }
+
+    private final String httpBaseUrl;
     private final String wsBaseUrl;
     private final String deviceId;
-    private final SecureRandom random = new SecureRandom();
+    private final String gmail;
+    private final Listener listener;
+    private final OkHttpClient client;
+    private volatile WebSocket webSocket;
+    private volatile boolean wsOpen = false;
 
-    private volatile Socket wsSocket;
-    private volatile OutputStream wsOut;
-    private final Object wsWriteLock = new Object();
-    private final AtomicBoolean connecting = new AtomicBoolean(false);
-    private final AtomicBoolean wsConnected = new AtomicBoolean(false);
-    private CommandListener commandListener;
-
-    public interface CommandListener {
-        void onCommandReceived(String rawCommandJson);
+    public BackendClient(String httpBaseUrl, String wsBaseUrl, String deviceId, String gmail, Listener listener) {
+        this.httpBaseUrl = trimSlash(httpBaseUrl);
+        this.wsBaseUrl = trimSlash(wsBaseUrl);
+        this.deviceId = sanitizeDeviceId(deviceId);
+        this.gmail = gmail == null ? "" : gmail.trim().toLowerCase();
+        this.listener = listener;
+        this.client = new OkHttpClient.Builder()
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .connectTimeout(12, TimeUnit.SECONDS)
+                .build();
     }
 
-    public BackendClient(String baseUrl, String deviceId) {
-        this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
-        this.wsBaseUrl = this.baseUrl.startsWith("https://")
-                ? "wss://" + this.baseUrl.substring("https://".length())
-                : (this.baseUrl.startsWith("http://") ? "ws://" + this.baseUrl.substring("http://".length()) : this.baseUrl);
-        this.deviceId = deviceId;
+    private static String trimSlash(String s) {
+        if (s == null) return "";
+        return s.endsWith("/") ? s.substring(0, s.length() - 1) : s;
     }
 
-    public void setCommandListener(CommandListener listener) {
-        this.commandListener = listener;
+    public static String sanitizeDeviceId(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "ANDROID_AGENT_01";
+        String cleaned = raw.trim().replaceAll("[^A-Za-z0-9_-]", "_");
+        return cleaned.isEmpty() ? "ANDROID_AGENT_01" : cleaned;
     }
 
-    public boolean isWsConnected() {
-        return wsConnected.get() && wsSocket != null && wsSocket.isConnected() && !wsSocket.isClosed();
+    public static String gmailToKey(String email) {
+        if (email == null || email.trim().isEmpty()) return "";
+        return email.trim().toLowerCase().replaceAll("[^a-z0-9_-]", "_");
+    }
+
+    public String getRoomKey() {
+        String uk = gmailToKey(gmail);
+        if (!uk.isEmpty()) {
+            if (deviceId.startsWith(uk + "__")) return deviceId;
+            return uk + "__" + deviceId;
+        }
+        return deviceId;
+    }
+
+    public boolean isWsOpen() {
+        return wsOpen && webSocket != null;
+    }
+
+    private String withUserQuery(String base) {
+        if (gmail.isEmpty()) return base;
+        String sep = base.contains("?") ? "&" : "?";
+        return base + sep + "user=" + Uri.encode(gmail);
     }
 
     public void connectWebSocket() {
-        if (isWsConnected() || !connecting.compareAndSet(false, true)) {
-            return;
+        if (webSocket != null) {
+            try { webSocket.close(1000, "reconnect"); } catch (Exception ignored) {}
+            webSocket = null;
         }
-        new Thread(() -> {
-            Socket sock = null;
-            try {
-                String wsUrl = wsBaseUrl + "/ws/device/" + deviceId;
-                URI uri = URI.create(wsUrl);
-                boolean isSecure = "wss".equalsIgnoreCase(uri.getScheme());
-                String host = uri.getHost();
-                int port = uri.getPort() > 0 ? uri.getPort() : (isSecure ? 443 : 80);
-                String path = (uri.getRawPath() == null || uri.getRawPath().isEmpty()) ? "/" : uri.getRawPath();
-                if (uri.getRawQuery() != null && !uri.getRawQuery().isEmpty()) {
-                    path += "?" + uri.getRawQuery();
-                }
-
-                if (isSecure) {
-                    sock = SSLSocketFactory.getDefault().createSocket();
-                } else {
-                    sock = new Socket();
-                }
-                sock.setSoTimeout(0);
-                sock.connect(new InetSocketAddress(host, port), 5000);
-
-                byte[] keyBytes = new byte[16];
-                random.nextBytes(keyBytes);
-                String secKey = Base64.getEncoder().encodeToString(keyBytes);
-
-                String hostHeader = ((isSecure && port == 443) || (!isSecure && port == 80))
-                        ? host
-                        : (host + ":" + port);
-
-                String handshake = "GET " + path + " HTTP/1.1\r\n"
-                        + "Host: " + hostHeader + "\r\n"
-                        + "Upgrade: websocket\r\n"
-                        + "Connection: Upgrade\r\n"
-                        + "Sec-WebSocket-Key: " + secKey + "\r\n"
-                        + "Sec-WebSocket-Version: 13\r\n\r\n";
-
-                OutputStream out = new BufferedOutputStream(sock.getOutputStream());
-                out.write(handshake.getBytes(StandardCharsets.US_ASCII));
-                out.flush();
-
-                BufferedInputStream in = new BufferedInputStream(sock.getInputStream());
-                String statusLine = readLineCrLf(in);
-                if (statusLine == null || !statusLine.contains("101")) {
-                    throw new IOException("Bad WS handshake response: " + statusLine);
-                }
-
-                String expectedAccept = Base64.getEncoder().encodeToString(
-                        MessageDigest.getInstance("SHA-1")
-                                .digest((secKey + WS_GUID).getBytes(StandardCharsets.US_ASCII))
-                );
-                boolean acceptMatched = false;
-                while (true) {
-                    String line = readLineCrLf(in);
-                    if (line == null || line.isEmpty()) break;
-                    int colon = line.indexOf(':');
-                    if (colon > 0) {
-                        String name = line.substring(0, colon).trim().toLowerCase(Locale.US);
-                        String val = line.substring(colon + 1).trim();
-                        if ("sec-websocket-accept".equals(name) && expectedAccept.equals(val)) {
-                            acceptMatched = true;
-                        }
-                    }
-                }
-                if (!acceptMatched) {
-                    throw new IOException("WebSocket accept key mismatch");
-                }
-
-                wsSocket = sock;
-                wsOut = out;
-                wsConnected.set(true);
-                connecting.set(false);
-                Log.d(TAG, "WS connected: " + wsUrl);
-
-                sendWsFrame(0x1, "{\"type\":\"ready\"}".getBytes(StandardCharsets.UTF_8));
-                runReadLoop(in);
-            } catch (Throwable t) {
-                Log.w(TAG, "WS connect error: " + t.getMessage());
-                closeWebSocket();
-                if (sock != null) {
-                    try { sock.close(); } catch (IOException ignored) {}
-                }
-            } finally {
-                connecting.set(false);
+        String url = withUserQuery(wsBaseUrl + "/ws/device/" + Uri.encode(deviceId));
+        Request request = new Request.Builder().url(url).build();
+        webSocket = client.newWebSocket(request, new WebSocketListener() {
+            @Override
+            public void onOpen(WebSocket ws, Response response) {
+                wsOpen = true;
+                sendReady();
+                if (listener != null) listener.onWsOpen(getRoomKey());
             }
-        }, "NexusWsClient").start();
-    }
 
-    private void runReadLoop(BufferedInputStream in) {
-        try {
-            while (wsConnected.get() && wsSocket != null && !wsSocket.isClosed()) {
-                int b0 = in.read();
-                if (b0 < 0) break;
-                int b1 = in.read();
-                if (b1 < 0) break;
-
-                int opcode = b0 & 0x0F;
-                boolean masked = (b1 & 0x80) != 0;
-                long payloadLen = b1 & 0x7F;
-
-                if (payloadLen == 126) {
-                    int hi = in.read();
-                    int lo = in.read();
-                    if (hi < 0 || lo < 0) break;
-                    payloadLen = ((hi & 0xFF) << 8) | (lo & 0xFF);
-                } else if (payloadLen == 127) {
-                    long len = 0;
-                    for (int i = 0; i < 8; i++) {
-                        int ch = in.read();
-                        if (ch < 0) return;
-                        len = (len << 8) | (ch & 0xFF);
-                    }
-                    payloadLen = len;
-                }
-
-                byte[] maskKey = null;
-                if (masked) {
-                    maskKey = new byte[4];
-                    readExact(in, maskKey, 4);
-                }
-
-                if (payloadLen < 0 || payloadLen > 16 * 1024 * 1024L) {
-                    break;
-                }
-                int lenInt = (int) payloadLen;
-                byte[] payload = new byte[lenInt];
-                readExact(in, payload, lenInt);
-
-                if (masked && maskKey != null) {
-                    for (int i = 0; i < lenInt; i++) {
-                        payload[i] = (byte) (payload[i] ^ maskKey[i % 4]);
-                    }
-                }
-
-                if (opcode == 0x8) {
-                    break;
-                } else if (opcode == 0x9) {
-                    sendWsFrame(0xA, payload);
-                } else if (opcode == 0x1) {
-                    String text = new String(payload, StandardCharsets.UTF_8);
-                    if (!text.isEmpty() && commandListener != null) {
-                        commandListener.onCommandReceived(text);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        } finally {
-            closeWebSocket();
-        }
-    }
-
-    private void sendWsFrame(int opcode, byte[] data) throws IOException {
-        OutputStream out = wsOut;
-        if (out == null || !isWsConnected()) {
-            throw new IOException("WebSocket not open");
-        }
-        byte[] payload = data != null ? data : new byte[0];
-        byte[] mask = new byte[4];
-        random.nextBytes(mask);
-
-        ByteArrayOutputStream frame = new ByteArrayOutputStream(payload.length + 14);
-        frame.write(0x80 | (opcode & 0x0F));
-
-        int len = payload.length;
-        if (len <= 125) {
-            frame.write(0x80 | len);
-        } else if (len <= 65535) {
-            frame.write(0x80 | 126);
-            frame.write((len >>> 8) & 0xFF);
-            frame.write(len & 0xFF);
-        } else {
-            frame.write(0x80 | 127);
-            long l = payload.length;
-            for (int shift = 56; shift >= 0; shift -= 8) {
-                frame.write((int) ((l >>> shift) & 0xFF));
-            }
-        }
-
-        frame.write(mask);
-        for (int i = 0; i < payload.length; i++) {
-            frame.write(payload[i] ^ mask[i % 4]);
-        }
-
-        synchronized (wsWriteLock) {
-            out.write(frame.toByteArray());
-            out.flush();
-        }
-    }
-
-    private static String readLineCrLf(InputStream in) throws IOException {
-        ByteArrayOutputStream buf = new ByteArrayOutputStream();
-        while (true) {
-            int c = in.read();
-            if (c < 0) {
-                return buf.size() == 0 ? null : buf.toString(StandardCharsets.US_ASCII.name());
-            }
-            if (c == '\n') {
-                String s = buf.toString(StandardCharsets.US_ASCII.name());
-                if (s.endsWith("\r")) {
-                    s = s.substring(0, s.length() - 1);
-                }
-                return s;
-            }
-            buf.write(c);
-        }
-    }
-
-    private static void readExact(InputStream in, byte[] target, int len) throws IOException {
-        int offset = 0;
-        while (offset < len) {
-            int read = in.read(target, offset, len - offset);
-            if (read < 0) throw new IOException("Unexpected EOF");
-            offset += read;
-        }
-    }
-
-    public void closeWebSocket() {
-        wsConnected.set(false);
-        connecting.set(false);
-        try {
-            OutputStream out = wsOut;
-            if (out != null) {
+            @Override
+            public void onMessage(WebSocket ws, String text) {
                 try {
-                    byte[] closeMask = new byte[4];
-                    random.nextBytes(closeMask);
-                    byte[] closeFrame = new byte[]{
-                            (byte) 0x88, (byte) 0x80,
-                            closeMask[0], closeMask[1], closeMask[2], closeMask[3]
-                    };
-                    synchronized (wsWriteLock) {
-                        out.write(closeFrame);
-                        out.flush();
+                    JSONObject obj = new JSONObject(text);
+                    String type = obj.optString("type", "");
+                    if ("command".equals(type) && obj.has("command")) {
+                        if (listener != null) listener.onCommandReceived(obj.getJSONObject("command"));
+                    } else if ("type".isEmpty() && obj.has("type")) {
+                        if (listener != null) listener.onCommandReceived(obj);
                     }
-                } catch (Throwable ignored) {}
+                } catch (Exception e) {
+                    Log.w(TAG, "Failed to parse WS message: " + e.getMessage());
+                }
             }
-        } catch (Throwable ignored) {}
-        wsOut = null;
-        Socket sock = wsSocket;
-        wsSocket = null;
-        if (sock != null) {
-            try { sock.close(); } catch (IOException ignored) {}
-        }
+
+            @Override
+            public void onClosing(WebSocket ws, int code, String reason) {
+                wsOpen = false;
+                ws.close(code, reason);
+            }
+
+            @Override
+            public void onClosed(WebSocket ws, int code, String reason) {
+                wsOpen = false;
+                if (listener != null) listener.onWsClosed(getRoomKey(), reason);
+            }
+
+            @Override
+            public void onFailure(WebSocket ws, Throwable t, Response response) {
+                wsOpen = false;
+                if (listener != null) listener.onWsClosed(getRoomKey(), t != null ? t.getMessage() : "ws_error");
+            }
+        });
+    }
+
+    public void sendReady() {
+        if (!isWsOpen()) return;
+        try {
+            JSONObject ready = new JSONObject();
+            ready.put("type", "ready");
+            ready.put("device_id", deviceId);
+            ready.put("user", gmail);
+            ready.put("owner_gmail", gmail);
+            webSocket.send(ready.toString());
+        } catch (Exception ignored) {}
+    }
+
+    public void sendFrame(byte[] jpegBytes) {
+        if (!isWsOpen() || jpegBytes == null || jpegBytes.length == 0) return;
+        try {
+            webSocket.send(ByteString.of(jpegBytes));
+        } catch (Exception ignored) {}
     }
 
     public boolean sendHeartbeat(boolean accessibilityEnabled, boolean captureRunning) {
-        String safeModel = Build.MODEL != null ? Build.MODEL.replace("\"", "") : "Android";
-        String json = "{"
-                + "\"type\":\"heartbeat\","
-                + "\"device_id\":\"" + deviceId + "\","
-                + "\"model\":\"" + safeModel + "\","
-                + "\"sdk\":" + Build.VERSION.SDK_INT + ","
-                + "\"accessibility_enabled\":" + accessibilityEnabled + ","
-                + "\"capture_running\":" + captureRunning + ","
-                + "\"status\":\"online\""
-                + "}";
-
-        if (isWsConnected()) {
-            try {
-                sendWsFrame(0x1, json.getBytes(StandardCharsets.UTF_8));
-                return true;
-            } catch (Throwable t) {
-                closeWebSocket();
-            }
-        }
-
-        HttpURLConnection conn = null;
         try {
-            URL url = new URL(baseUrl + "/api/heartbeat");
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(4000);
-            conn.setReadTimeout(4000);
+            JSONObject body = new JSONObject();
+            body.put("device_id", deviceId);
+            body.put("user", gmail);
+            body.put("owner_gmail", gmail);
+            body.put("model", Build.MODEL);
+            body.put("sdk", Build.VERSION.SDK_INT);
+            body.put("accessibility_enabled", accessibilityEnabled);
+            body.put("capture_running", captureRunning);
+            body.put("status", "online");
+
+            if (isWsOpen()) {
+                JSONObject wsMsg = new JSONObject(body.toString());
+                wsMsg.put("type", "heartbeat");
+                webSocket.send(wsMsg.toString());
+            }
+
+            String endpoint = withUserQuery(httpBaseUrl + "/api/heartbeat");
+            URL url = new URL(endpoint);
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
+            conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
-            conn.setDoOutput(true);
-
-            byte[] body = json.getBytes(StandardCharsets.UTF_8);
+            byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
             try (OutputStream os = conn.getOutputStream()) {
-                os.write(body);
+                os.write(bytes);
             }
             int code = conn.getResponseCode();
+            conn.disconnect();
             return code >= 200 && code < 300;
         } catch (Exception e) {
             return false;
-        } finally {
-            if (conn != null) conn.disconnect();
         }
     }
 
-    public String fetchNextCommand() {
-        if (isWsConnected()) {
-            return null;
-        }
-        HttpURLConnection conn = null;
-        try {
-            URL url = new URL(baseUrl + "/api/commands/" + deviceId);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(4000);
-            conn.setReadTimeout(4000);
-            conn.setRequestMethod("GET");
-
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) return null;
-
-            InputStream is = conn.getInputStream();
-            BufferedReader reader = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = reader.readLine()) != null) {
-                sb.append(line);
+    public void runLiveConnectionTest(boolean accessibilityEnabled, boolean captureRunning) {
+        new Thread(() -> {
+            connectWebSocket();
+            boolean hbOk = sendHeartbeat(accessibilityEnabled, captureRunning);
+            boolean wsActive = isWsOpen();
+            if (listener != null) {
+                listener.onTestResult(
+                        hbOk || wsActive,
+                        "Room=" + getRoomKey() + " | HB=" + (hbOk ? "OK" : "FAIL") + " | WS=" + (wsActive ? "OPEN" : "RETRYING")
+                );
             }
-            reader.close();
-            return sb.toString().trim();
-        } catch (Exception e) {
-            return null;
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
+        }).start();
     }
 
-    public boolean uploadFrame(byte[] jpegBytes) {
-        if (jpegBytes == null || jpegBytes.length == 0) return false;
-
-        HttpURLConnection conn = null;
-        try {
-            URL url = new URL(baseUrl + "/api/frame/" + deviceId);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(4000);
-            conn.setReadTimeout(4000);
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty("Content-Type", "image/jpeg");
-            conn.setDoOutput(true);
-            conn.setFixedLengthStreamingMode(jpegBytes.length);
-
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(jpegBytes);
-            }
-            int code = conn.getResponseCode();
-            return code >= 200 && code < 300;
-        } catch (Exception e) {
-            Log.w(TAG, "Frame HTTP upload error: " + e.getMessage());
-            return false;
-        } finally {
-            if (conn != null) conn.disconnect();
+    public void close() {
+        wsOpen = false;
+        if (webSocket != null) {
+            try { webSocket.close(1000, "closed"); } catch (Exception ignored) {}
+            webSocket = null;
         }
     }
 }
