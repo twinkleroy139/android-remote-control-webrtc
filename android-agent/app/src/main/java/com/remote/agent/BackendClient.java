@@ -107,7 +107,7 @@ public class BackendClient {
                     String type = obj.optString("type", "");
                     if ("command".equals(type) && obj.has("command")) {
                         if (listener != null) listener.onCommandReceived(obj.getJSONObject("command"));
-                    } else if ("type".isEmpty() && obj.has("type")) {
+                    } else if (!type.isEmpty()) {
                         if (listener != null) listener.onCommandReceived(obj);
                     }
                 } catch (Exception e) {
