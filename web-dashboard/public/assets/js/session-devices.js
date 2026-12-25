@@ -1,4 +1,5 @@
-﻿const API_BASE_URL = "https://android-remote-control-webrtc.onrender.com";
+﻿// session-devices.js
+const API_BASE_URL = "https://android-remote-control-webrtc.onrender.com";
 const WS_BASE_URL = API_BASE_URL.replace(/^http/, "ws");
 const FIREBASE_DB_URL = "https://android-remote-control-history-default-rtdb.firebaseio.com";
 const urlParams = new URLSearchParams(window.location.search);
@@ -54,7 +55,6 @@ function syncSessionUI() {
     }
 }
 
-
 async function downloadVerifiedDashboardApk() {
     const btn = document.getElementById("header-download-apk");
     if (!ACTIVE_USER) {
@@ -107,9 +107,6 @@ async function downloadVerifiedDashboardApk() {
         }
     }
 }
-
-
-
 
 function logoutUser() {
     ACTIVE_USER = "";

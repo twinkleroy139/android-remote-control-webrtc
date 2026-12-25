@@ -48,14 +48,17 @@ function spawnRipple(xPct, yPct) {
 }
 
 async function sendCommand(commandObj) {
-    const room = getRoomKey();
+    const cleanDev = (DEVICE_ID || "ANDROID_AGENT_01").trim();
+    const payload = {
+        type: "command",
+        device_id: cleanDev,
+        user: ACTIVE_USER || undefined,
+        command: commandObj
+    };
+
     if (viewerWs && viewerWs.readyState === WebSocket.OPEN) {
         try {
-            viewerWs.send(JSON.stringify({
-                type: "command",
-                device_id: room,
-                command: commandObj
-            }));
+            viewerWs.send(JSON.stringify(payload));
             return;
         } catch (e) {}
     }
@@ -65,10 +68,17 @@ async function sendCommand(commandObj) {
         const res = await fetch(`${API_BASE_URL}/api/command${qs}`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ device_id: room, user: ACTIVE_USER || undefined, command: commandObj })
+            body: JSON.stringify({
+                device_id: cleanDev,
+                user: ACTIVE_USER || undefined,
+                command: commandObj
+            })
         });
         const data = await res.json();
-        appendLogLine(`[CMD QUEUED] ${JSON.stringify(commandObj)} -> ok=${Boolean(data.queued)}`, "text-cyan-400");
+        appendLogLine(
+            `[CMD QUEUED] ${JSON.stringify(commandObj)} -> queued=${Boolean(data.queued)} pushed_ws=${Boolean(data.pushed_ws)}`,
+            "text-cyan-400"
+        );
     } catch (err) {
         appendLogLine(`[CMD ERROR] ${err.message}`, "text-rose-400");
     }
@@ -76,6 +86,59 @@ async function sendCommand(commandObj) {
 
 function sendKey(keyCode) {
     sendCommand({ type: "key", key: keyCode });
+}
+
+function sendPowerAction(actionName) {
+    const cleanAction = (actionName || "").trim().toUpperCase();
+    if (!cleanAction) return;
+    appendLogLine(`[POWER ACTION] Dispatching ${cleanAction} to ${DEVICE_ID}...`, "text-amber-300");
+    sendCommand({ type: "power", action: cleanAction });
+}
+
+async function runTestLiveConnection() {
+    const btn = document.getElementById("test-live-conn-btn");
+    const cleanDev = (DEVICE_ID || "ANDROID_AGENT_01").trim();
+    const room = getRoomKey();
+
+    if (btn) {
+        btn.disabled = true;
+        btn.innerText = "Testing...";
+    }
+
+    appendLogLine(`[LIVE TEST] Checking room=${room} (user=${ACTIVE_USER || "Guest"}, device=${cleanDev})...`, "text-cyan-300");
+
+    try {
+        if (viewerWs && viewerWs.readyState === WebSocket.OPEN) {
+            viewerWs.send(JSON.stringify({
+                type: "ping_test",
+                device_id: cleanDev,
+                user: ACTIVE_USER || undefined
+            }));
+        }
+
+        const qs = ACTIVE_USER ? `?user=${encodeURIComponent(ACTIVE_USER)}` : "";
+        const res = await fetch(`${API_BASE_URL}/api/devices/${encodeURIComponent(cleanDev)}${qs}`, {
+            cache: "no-store"
+        });
+        const data = await res.json();
+        renderDeviceStatusData(data);
+
+        const online = Boolean(data && data.online && data.device);
+        const wsOpen = Boolean(data && data.device && data.device.ws_connected);
+        const streaming = typeof isLiveFrameActive === "function" && isLiveFrameActive();
+
+        appendLogLine(
+            `[LIVE TEST RESULT] online=${online} | device_ws=${wsOpen} | streaming_frames=${streaming}`,
+            online || streaming ? "text-emerald-400" : "text-amber-300"
+        );
+    } catch (err) {
+        appendLogLine(`[LIVE TEST FAILED] ${err.message}`, "text-rose-400");
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerText = "Test Live Connection";
+        }
+    }
 }
 
 function executeShellCommand() {

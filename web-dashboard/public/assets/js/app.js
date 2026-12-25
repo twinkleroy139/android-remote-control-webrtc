@@ -1,10 +1,9 @@
-﻿syncSessionUI();
+﻿// app.js
+syncSessionUI();
 applyTouchButtonState();
 connectViewerWebSocket();
 pollDeviceStatus();
 loadUserDevices();
 setInterval(() => {
-    if (!wsConnected) {
-        pollDeviceStatus();
-    }
+    pollDeviceStatus();
 }, 4000);

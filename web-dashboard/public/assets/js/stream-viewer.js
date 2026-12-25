@@ -5,6 +5,8 @@ let reconnectTimer = null;
 let frameInFlight = false;
 let frameDrawing = false;
 let lastWsFrameAt = 0;
+let lastDeviceRecord = null;
+let lastDeviceOnline = false;
 
 const canvas = document.getElementById("stream-canvas");
 if (canvas) {
@@ -18,25 +20,37 @@ if (canvas) {
     ctx.fillText("Awaiting Live Screen Stream...", 75, 380);
 }
 
-function setConnectionBadge(online) {
+function isLiveFrameActive() {
+    return lastWsFrameAt > 0 && (performance.now() - lastWsFrameAt) < 4000;
+}
+
+function updateTopConnectionBadge() {
     const badge = document.getElementById("connection-status-badge");
     if (!badge) return;
-    if (online) {
+
+    const streaming = isLiveFrameActive();
+    if (streaming && lastDeviceOnline) {
+        badge.className = "inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-950 text-emerald-300 border border-emerald-600";
+        badge.innerHTML = '<span class="h-1.5 w-1.5 rounded-full bg-emerald-400 mr-1.5 animate-ping"></span> LIVE CONNECTED';
+    } else if (lastDeviceOnline) {
         badge.className = "inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-950 text-emerald-400 border border-emerald-800";
         badge.innerHTML = '<span class="h-1.5 w-1.5 rounded-full bg-emerald-400 mr-1.5 animate-ping"></span> ONLINE';
+    } else if (streaming) {
+        badge.className = "inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-cyan-950 text-cyan-300 border border-cyan-700";
+        badge.innerHTML = '<span class="h-1.5 w-1.5 rounded-full bg-cyan-400 mr-1.5 animate-ping"></span> LIVE STREAM';
     } else {
         badge.className = "inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-950 text-rose-400 border border-rose-800";
         badge.innerHTML = '<span class="h-1.5 w-1.5 rounded-full bg-rose-400 mr-1.5"></span> OFFLINE';
     }
 }
 
-function renderDeviceStatusData(data) {
+function renderTelemetryCards() {
     const fpsEl = document.getElementById("fps-counter");
     const telGrid = document.getElementById("live-telemetry-grid");
-    const isOnline = Boolean(data && data.online && data.device);
-    setConnectionBadge(isOnline);
+    const streaming = isLiveFrameActive();
+    const dev = lastDeviceRecord;
 
-    if (!isOnline) {
+    if (!lastDeviceOnline && !streaming) {
         if (fpsEl) fpsEl.innerText = "0";
         if (telGrid) {
             telGrid.innerHTML = `
@@ -49,16 +63,34 @@ function renderDeviceStatusData(data) {
         return;
     }
 
-    const dev = data.device;
-    if (fpsEl && !dev.capture_running) fpsEl.innerText = "IDLE";
+    if (fpsEl && !streaming && (!dev || !dev.capture_running)) {
+        fpsEl.innerText = "IDLE";
+    }
+
+    const modelLabel = (dev && dev.model)
+        ? `${dev.model} (SDK ${dev.sdk || "?"})`
+        : (streaming ? `${DEVICE_ID} (Live Stream)` : DEVICE_ID);
+    const accActive = Boolean(dev && dev.accessibility_enabled);
+    const capActive = Boolean((dev && dev.capture_running) || streaming);
+    const seenLabel = (dev && dev.last_seen)
+        ? new Date(dev.last_seen).toLocaleTimeString()
+        : (streaming ? "Live Now" : "--");
+
     if (telGrid) {
         telGrid.innerHTML = `
-            <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Model</span><div class="text-sm font-bold text-cyan-400 mt-1">${dev.model || "Android"} (SDK ${dev.sdk || "?"})</div></div>
-            <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Accessibility</span><div class="text-sm font-bold ${dev.accessibility_enabled ? "text-emerald-400" : "text-amber-400"} mt-1">${dev.accessibility_enabled ? "ACTIVE" : "OFF"}</div></div>
-            <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Screen Capture</span><div class="text-sm font-bold ${dev.capture_running ? "text-emerald-400" : "text-slate-400"} mt-1">${dev.capture_running ? "RUNNING" : "STOPPED"}</div></div>
-            <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Last Heartbeat</span><div class="text-xs font-bold text-cyan-400 mt-1">${dev.last_seen ? new Date(dev.last_seen).toLocaleTimeString() : "--"}</div></div>
+            <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Device</span><div class="text-sm font-bold text-cyan-400 mt-1">${modelLabel}</div></div>
+            <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Accessibility</span><div class="text-sm font-bold ${accActive ? "text-emerald-400" : "text-amber-400"} mt-1">${accActive ? "ACTIVE" : "OFF"}</div></div>
+            <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Screen Capture</span><div class="text-sm font-bold ${capActive ? "text-emerald-400" : "text-slate-400"} mt-1">${capActive ? "RUNNING" : "STOPPED"}</div></div>
+            <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Last Seen</span><div class="text-xs font-bold text-cyan-400 mt-1">${seenLabel}</div></div>
         `;
     }
+}
+
+function renderDeviceStatusData(data) {
+    lastDeviceOnline = Boolean(data && data.online && data.device);
+    lastDeviceRecord = lastDeviceOnline ? data.device : null;
+    updateTopConnectionBadge();
+    renderTelemetryCards();
 }
 
 async function drawFrameBlob(blob) {
@@ -70,24 +102,29 @@ async function drawFrameBlob(blob) {
         ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
         bitmap.close();
 
-        const now = performance.now();
+        lastWsFrameAt = performance.now();
+        const now = lastWsFrameAt;
         frameTimestamps.push(now);
         frameTimestamps = frameTimestamps.filter(t => now - t <= 2000);
         const fpsEl = document.getElementById("fps-counter");
         if (fpsEl) fpsEl.innerText = `${Math.max(1, Math.round(frameTimestamps.length / 2))}`;
+        updateTopConnectionBadge();
+        renderTelemetryCards();
     } catch (e) {}
     finally { frameDrawing = false; }
 }
 
 async function pollDeviceStatus() {
-    if (wsConnected) return;
     try {
         const room = getRoomKey();
-        const res = await fetch(`${API_BASE_URL}/api/devices/${encodeURIComponent(room)}`, { cache: "no-store" });
+        const userQuery = ACTIVE_USER ? `?user=${encodeURIComponent(ACTIVE_USER)}` : "";
+        const res = await fetch(`${API_BASE_URL}/api/devices/${encodeURIComponent(DEVICE_ID)}${userQuery}`, { cache: "no-store" });
         const data = await res.json();
         renderDeviceStatusData(data);
     } catch (err) {
-        setConnectionBadge(false);
+        lastDeviceOnline = false;
+        updateTopConnectionBadge();
+        renderTelemetryCards();
     }
 }
 
@@ -96,7 +133,7 @@ function isViewerWsActive() {
         wsConnected &&
         viewerWs &&
         viewerWs.readyState === WebSocket.OPEN &&
-        (performance.now() - lastWsFrameAt) < 4000
+        isLiveFrameActive()
     );
 }
 
@@ -105,32 +142,41 @@ function connectViewerWebSocket() {
     try {
         const room = getRoomKey();
         const userQuery = ACTIVE_USER ? `?user=${encodeURIComponent(ACTIVE_USER)}` : "";
-        viewerWs = new WebSocket(`${WS_BASE_URL}/ws/viewer/${encodeURIComponent(room)}${userQuery}`);
+        viewerWs = new WebSocket(`${WS_BASE_URL}/ws/viewer/${encodeURIComponent(DEVICE_ID)}${userQuery}`);
         viewerWs.binaryType = "blob";
         viewerWs.onopen = () => {
             wsConnected = true;
-            lastWsFrameAt = performance.now();
-            appendLogLine(`[WS] Live viewer connected for ${room} (HTTP frame polling paused)`, "text-emerald-400");
+            appendLogLine(`[WS] Live viewer connected for ${room} (HTTP frame polling paused when streaming)`, "text-emerald-400");
         };
         viewerWs.onmessage = async (event) => {
             if (event.data instanceof Blob) {
-                lastWsFrameAt = performance.now();
                 await drawFrameBlob(event.data);
                 return;
             }
             if (event.data instanceof ArrayBuffer) {
-                lastWsFrameAt = performance.now();
                 await drawFrameBlob(new Blob([event.data], { type: "image/jpeg" }));
                 return;
             }
             try {
                 const msg = JSON.parse(event.data);
-                if (msg.type === "status") renderDeviceStatusData(msg);
-                else if (msg.type === "cmd_ack") appendLogLine(`[CMD QUEUED] ${JSON.stringify(msg.command)} -> ok=true`, "text-cyan-400");
+                if (msg.type === "status") {
+                    renderDeviceStatusData(msg);
+                } else if (msg.type === "cmd_ack") {
+                    appendLogLine(
+                        `[CMD ACK] ${JSON.stringify(msg.command)} -> queued=${Boolean(msg.queued)} pushed_ws=${Boolean(msg.pushed_ws)}`,
+                        "text-cyan-400"
+                    );
+                } else if (msg.type === "ping_test_result") {
+                    appendLogLine(
+                        `[LIVE TEST] room=${msg.room_key} online=${Boolean(msg.online)} device_ws=${Boolean(msg.device_ws_connected)}`,
+                        msg.device_ws_connected ? "text-emerald-400" : "text-amber-300"
+                    );
+                }
             } catch (e) {}
         };
         viewerWs.onclose = () => {
             wsConnected = false;
+            updateTopConnectionBadge();
             if (!reconnectTimer) {
                 reconnectTimer = setTimeout(() => {
                     reconnectTimer = null;
@@ -138,17 +184,32 @@ function connectViewerWebSocket() {
                 }, 2000);
             }
         };
-        viewerWs.onerror = () => { wsConnected = false; };
-    } catch (e) { wsConnected = false; }
+        viewerWs.onerror = () => {
+            wsConnected = false;
+            updateTopConnectionBadge();
+        };
+    } catch (e) {
+        wsConnected = false;
+        updateTopConnectionBadge();
+    }
 }
 
 function reconnectViewerWebSocket() {
     wsConnected = false;
     lastWsFrameAt = 0;
+    lastDeviceOnline = false;
+    lastDeviceRecord = null;
+    updateTopConnectionBadge();
+    renderTelemetryCards();
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     if (viewerWs) { try { viewerWs.close(); } catch (e) {} viewerWs = null; }
     connectViewerWebSocket();
 }
+
+setInterval(() => {
+    updateTopConnectionBadge();
+    renderTelemetryCards();
+}, 1000);
 
 // Fallback HTTP poll runs only when WebSocket is not open or no WS frame arrived recently
 setInterval(async () => {
@@ -156,10 +217,11 @@ setInterval(async () => {
     if (viewerWs && viewerWs.readyState === WebSocket.OPEN && isViewerWsActive()) return;
     frameInFlight = true;
     try {
-        const room = getRoomKey();
         const userQuery = ACTIVE_USER ? `&user=${encodeURIComponent(ACTIVE_USER)}` : "";
-        const res = await fetch(`${API_BASE_URL}/api/frame/${encodeURIComponent(room)}?t=${Date.now()}${userQuery}`, { cache: "no-store" });
-        if (res.status === 200) await drawFrameBlob(await res.blob());
+        const res = await fetch(`${API_BASE_URL}/api/frame/${encodeURIComponent(DEVICE_ID)}?t=${Date.now()}${userQuery}`, { cache: "no-store" });
+        if (res.status === 200) {
+            await drawFrameBlob(await res.blob());
+        }
     } catch (e) {}
     finally { frameInFlight = false; }
 }, 800);
