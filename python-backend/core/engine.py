@@ -12,14 +12,22 @@ def normalize_user_key(user: str | None) -> str:
     return re.sub(r"[^a-z0-9_-]", "_", user.strip().lower())
 
 
-def make_room_key(device_id: str, user: str | None = None) -> str:
-    dev = (device_id or "ANDROID_AGENT_01").strip()
+def sanitize_device_id(device_id: str | None) -> str:
+    raw = (device_id or "ANDROID_AGENT_01").strip()
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", raw)
+    return cleaned or "ANDROID_AGENT_01"
+
+
+def make_room_key(device_id: str | None, user: str | None = None) -> str:
+    dev = sanitize_device_id(device_id)
     uk = normalize_user_key(user)
+    if uk and dev.startswith(f"{uk}__"):
+        return dev
     return f"{uk}__{dev}" if uk else dev
 
 
 class EngineSession:
-    def __init__(self, max_queue_size: int = 25):
+    def __init__(self, max_queue_size: int = 30):
         self.max_queue_size = max_queue_size
         self.device_sockets: dict[str, WebSocket] = {}
         self.viewer_sockets: dict[str, set[WebSocket]] = {}
@@ -27,25 +35,48 @@ class EngineSession:
         self.command_queues: dict[str, deque] = {}
         self.frames: dict[str, dict] = {}
 
-    def record_heartbeat(self, payload: dict, user: str | None = None):
-        device_id = payload.get("device_id", "ANDROID_AGENT_01")
-        owner = user or payload.get("owner_gmail") or payload.get("user") or ""
+    def resolve_device_record(self, device_id: str, user: str | None = None) -> tuple[str, dict | None]:
+        room_key = make_room_key(device_id, user)
+        if room_key in self.devices:
+            return room_key, self.devices[room_key]
+        raw_dev = sanitize_device_id(device_id)
+        if raw_dev in self.devices:
+            return raw_dev, self.devices[raw_dev]
+        return room_key, None
+
+    def resolve_frame_record(self, device_id: str, user: str | None = None) -> dict | None:
+        room_key = make_room_key(device_id, user)
+        if room_key in self.frames:
+            return self.frames[room_key]
+        raw_dev = sanitize_device_id(device_id)
+        return self.frames.get(raw_dev)
+
+    def record_heartbeat(self, payload: dict, user: str | None = None) -> dict:
+        owner = (user or payload.get("owner_gmail") or payload.get("user") or "").strip().lower()
+        device_id = sanitize_device_id(payload.get("device_id"))
         room_key = make_room_key(device_id, owner)
         prev = self.devices.get(room_key, {})
-        self.devices[room_key] = {
+
+        record = {
             "room_key": room_key,
             "device_id": device_id,
             "owner_gmail": owner or prev.get("owner_gmail", ""),
-            "model": payload.get("model", prev.get("model", "Unknown")),
-            "sdk": payload.get("sdk", prev.get("sdk")),
-            "accessibility_enabled": bool(payload.get("accessibility_enabled", prev.get("accessibility_enabled", False))),
-            "capture_running": bool(payload.get("capture_running", prev.get("capture_running", False))),
+            "model": payload.get("model") or prev.get("model") or "Android",
+            "sdk": payload.get("sdk") if payload.get("sdk") is not None else prev.get("sdk"),
+            "accessibility_enabled": bool(
+                payload.get("accessibility_enabled", prev.get("accessibility_enabled", False))
+            ),
+            "capture_running": bool(
+                payload.get("capture_running", prev.get("capture_running", False))
+            ),
+            "ws_connected": room_key in self.device_sockets,
             "status": "online",
             "last_seen": datetime.now(timezone.utc).isoformat(),
         }
-        return self.devices[room_key]
+        self.devices[room_key] = record
+        return record
 
-    def enqueue_command(self, room_key: str, command: dict):
+    def enqueue_command(self, room_key: str, command: dict) -> int:
         q = self.command_queues.setdefault(room_key, deque())
         cmd_type = (command.get("type") or "").lower()
         if len(q) >= self.max_queue_size:
@@ -55,29 +86,36 @@ class EngineSession:
         q.append(command)
         return len(q)
 
-    def pop_command(self, room_key: str):
+    def pop_command(self, room_key: str) -> dict | None:
         q = self.command_queues.get(room_key)
         if q and len(q) > 0:
             return q.popleft()
         return None
 
-    def store_frame(self, room_key: str, jpeg_bytes: bytes):
+    def store_frame(self, room_key: str, jpeg_bytes: bytes) -> None:
         self.frames[room_key] = {
             "data": jpeg_bytes,
             "ts": time.time(),
         }
+        if room_key in self.devices:
+            self.devices[room_key]["capture_running"] = True
+            self.devices[room_key]["status"] = "online"
+            self.devices[room_key]["last_seen"] = datetime.now(timezone.utc).isoformat()
 
-    def get_frame(self, room_key: str):
+    def get_frame(self, room_key: str) -> dict | None:
         return self.frames.get(room_key)
 
-    async def _broadcast_status(self, room_key: str):
+    async def broadcast_status(self, room_key: str) -> None:
         viewers = list(self.viewer_sockets.get(room_key, set()))
         if not viewers:
             return
+        dev = self.devices.get(room_key)
+        is_online = bool(dev and dev.get("status") == "online")
         payload = json.dumps({
             "type": "status",
-            "online": room_key in self.devices,
-            "device": self.devices.get(room_key),
+            "room_key": room_key,
+            "online": is_online,
+            "device": dev,
         })
         dead = []
         for ws in viewers:
@@ -88,7 +126,7 @@ class EngineSession:
         for ws in dead:
             self.viewer_sockets.get(room_key, set()).discard(ws)
 
-    async def _broadcast_frame(self, room_key: str, jpeg_bytes: bytes):
+    async def broadcast_frame(self, room_key: str, jpeg_bytes: bytes) -> None:
         viewers = list(self.viewer_sockets.get(room_key, set()))
         if not viewers:
             return
@@ -101,22 +139,31 @@ class EngineSession:
         for ws in dead:
             self.viewer_sockets.get(room_key, set()).discard(ws)
 
-    async def push_commands_to_device(self, room_key: str):
+    async def push_commands_to_device(self, room_key: str) -> bool:
         ws = self.device_sockets.get(room_key)
         if not ws:
-            return
+            return False
         q = self.command_queues.get(room_key)
+        pushed = False
         while q and len(q) > 0:
             cmd = q.popleft()
             await ws.send_text(json.dumps({"type": "command", "command": cmd}))
+            pushed = True
+        return pushed
 
-    async def handle_device_ws(self, websocket: WebSocket, device_id: str, user: str | None = None):
+    async def handle_device_ws(
+        self,
+        websocket: WebSocket,
+        device_id: str,
+        user: str | None = None,
+    ) -> None:
         room_key = make_room_key(device_id, user)
         await websocket.accept()
         self.device_sockets[room_key] = websocket
         self.record_heartbeat({"device_id": device_id, "status": "online"}, user=user)
-        await self._broadcast_status(room_key)
+        await self.broadcast_status(room_key)
         await self.push_commands_to_device(room_key)
+
         try:
             while True:
                 msg = await websocket.receive()
@@ -125,38 +172,58 @@ class EngineSession:
                 if msg.get("bytes"):
                     frame_bytes = msg["bytes"]
                     self.store_frame(room_key, frame_bytes)
-                    await self._broadcast_frame(room_key, frame_bytes)
+                    await self.broadcast_frame(room_key, frame_bytes)
                 elif msg.get("text"):
                     try:
                         data = json.loads(msg["text"])
                     except Exception:
                         data = {}
-                    if data.get("type") == "heartbeat":
+                    msg_type = (data.get("type") or "").lower()
+                    if msg_type == "heartbeat":
                         hb = dict(data)
-                        hb["device_id"] = device_id
+                        hb["device_id"] = sanitize_device_id(device_id)
                         self.record_heartbeat(hb, user=user)
-                        await self._broadcast_status(room_key)
-                    elif data.get("type") == "ready":
+                        await self.broadcast_status(room_key)
+                    elif msg_type == "ready":
+                        if room_key in self.devices:
+                            self.devices[room_key]["ws_connected"] = True
+                            self.devices[room_key]["status"] = "online"
+                            self.devices[room_key]["last_seen"] = datetime.now(timezone.utc).isoformat()
+                        await self.broadcast_status(room_key)
                         await self.push_commands_to_device(room_key)
+                    elif msg_type == "pong":
+                        if room_key in self.devices:
+                            self.devices[room_key]["last_seen"] = datetime.now(timezone.utc).isoformat()
+                        await self.broadcast_status(room_key)
         except Exception:
             pass
         finally:
             if self.device_sockets.get(room_key) is websocket:
                 self.device_sockets.pop(room_key, None)
-            await self._broadcast_status(room_key)
+            if room_key in self.devices:
+                self.devices[room_key]["ws_connected"] = False
+                self.devices[room_key]["status"] = "offline"
+            await self.broadcast_status(room_key)
 
-    async def handle_viewer_ws(self, websocket: WebSocket, device_id: str, user: str | None = None):
-        room_key = make_room_key(device_id, user)
+    async def handle_viewer_ws(
+        self,
+        websocket: WebSocket,
+        device_id: str,
+        user: str | None = None,
+    ) -> None:
+        room_key, dev = self.resolve_device_record(device_id, user)
         await websocket.accept()
         viewers = self.viewer_sockets.setdefault(room_key, set())
         viewers.add(websocket)
+
         try:
             await websocket.send_text(json.dumps({
                 "type": "status",
-                "online": room_key in self.devices,
-                "device": self.devices.get(room_key),
+                "room_key": room_key,
+                "online": bool(dev and dev.get("status") == "online"),
+                "device": dev,
             }))
-            latest = self.get_frame(room_key)
+            latest = self.resolve_frame_record(device_id, user)
             if latest and latest.get("data"):
                 await websocket.send_bytes(latest["data"])
 
@@ -169,13 +236,31 @@ class EngineSession:
                         data = json.loads(msg["text"])
                     except Exception:
                         data = {}
-                    if data.get("type") == "command" and isinstance(data.get("command"), dict):
-                        self.enqueue_command(room_key, data["command"])
-                        await self.push_commands_to_device(room_key)
+                    msg_type = (data.get("type") or "").lower()
+                    if msg_type == "command" and isinstance(data.get("command"), dict):
+                        target_room = make_room_key(data.get("device_id") or device_id, data.get("user") or user)
+                        self.enqueue_command(target_room, data["command"])
+                        pushed = await self.push_commands_to_device(target_room)
                         await websocket.send_text(json.dumps({
                             "type": "cmd_ack",
                             "queued": True,
+                            "pushed_ws": pushed,
+                            "room_key": target_room,
                             "command": data["command"],
+                        }))
+                    elif msg_type == "ping_test":
+                        target_room = make_room_key(data.get("device_id") or device_id, data.get("user") or user)
+                        dev_ws_open = target_room in self.device_sockets
+                        current_dev = self.devices.get(target_room)
+                        if dev_ws_open:
+                            self.enqueue_command(target_room, {"type": "ping_test", "ts": time.time()})
+                            await self.push_commands_to_device(target_room)
+                        await websocket.send_text(json.dumps({
+                            "type": "ping_test_result",
+                            "room_key": target_room,
+                            "device_ws_connected": dev_ws_open,
+                            "online": bool(current_dev and current_dev.get("status") == "online"),
+                            "device": current_dev,
                         }))
         except Exception:
             pass

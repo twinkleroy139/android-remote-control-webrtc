@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
-from core.engine import EngineSession, make_room_key
+from core.engine import EngineSession, make_room_key, sanitize_device_id
 
 app = FastAPI(title="Nexus Remote Backend Engine")
 
@@ -39,10 +39,6 @@ APK_RELEASE_URL = os.getenv(
 
 def normalize_gmail_key(email: str) -> str:
     return re.sub(r"[^a-z0-9_-]", "_", email.strip().lower())
-
-
-def sanitize_device_id(device_id: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]", "_", device_id.strip())
 
 
 async def is_gmail_device_registered(email: str, device_id: str) -> bool:
@@ -91,7 +87,7 @@ class CommandPayload(BaseModel):
 
 @app.get("/health")
 def health_check():
-    return {"status": "ONLINE", "version": "1.1.0", "ws_streaming": True}
+    return {"status": "ONLINE", "version": "1.2.0", "ws_streaming": True}
 
 
 @app.get("/api/apk/verify")
@@ -136,19 +132,20 @@ async def download_verified_apk(user: str, device_id: str):
 
 
 @app.post("/api/heartbeat")
-def post_heartbeat(payload: HeartbeatPayload, user: Optional[str] = None):
+async def post_heartbeat(payload: HeartbeatPayload, user: Optional[str] = None):
     owner = user or payload.owner_gmail or payload.user
     device = engine.record_heartbeat(payload.model_dump(), user=owner)
+    await engine.broadcast_status(device["room_key"])
     return {"ok": True, "device": device}
 
 
 @app.get("/api/devices/{device_id}")
 def get_device_status(device_id: str, user: Optional[str] = None):
-    room_key = make_room_key(device_id, user)
-    device = engine.devices.get(room_key) or engine.devices.get(device_id)
+    room_key, device = engine.resolve_device_record(device_id, user)
+    is_online = bool(device and device.get("status") == "online")
     if not device:
-        return {"online": False, "device_id": device_id, "room_key": room_key}
-    return {"online": True, "device": device}
+        return {"online": False, "device_id": sanitize_device_id(device_id), "room_key": room_key}
+    return {"online": is_online, "room_key": room_key, "device": device}
 
 
 @app.post("/api/command")
@@ -156,16 +153,23 @@ async def post_command(req: CommandPayload, user: Optional[str] = None):
     owner = user or req.user
     room_key = make_room_key(req.device_id, owner)
     engine.enqueue_command(room_key, req.command)
-    await engine.push_commands_to_device(room_key)
-    return {"queued": True, "device_id": req.device_id, "room_key": room_key}
+    pushed_ws = await engine.push_commands_to_device(room_key)
+    return {
+        "queued": True,
+        "pushed_ws": pushed_ws,
+        "device_id": sanitize_device_id(req.device_id),
+        "room_key": room_key,
+    }
 
 
 @app.get("/api/commands/{device_id}")
 def get_next_command(device_id: str, user: Optional[str] = None):
     room_key = make_room_key(device_id, user)
     cmd = engine.pop_command(room_key)
-    if cmd is None and room_key != device_id:
-        cmd = engine.pop_command(device_id)
+    if cmd is None:
+        raw_dev = sanitize_device_id(device_id)
+        if raw_dev != room_key:
+            cmd = engine.pop_command(raw_dev)
     return cmd
 
 
@@ -175,14 +179,14 @@ async def post_frame(device_id: str, request: Request, user: Optional[str] = Non
     room_key = make_room_key(device_id, user)
     if body:
         engine.store_frame(room_key, body)
-        await engine._broadcast_frame(room_key, body)
-    return {"ok": True, "bytes": len(body)}
+        await engine.broadcast_frame(room_key, body)
+        await engine.broadcast_status(room_key)
+    return {"ok": True, "room_key": room_key, "bytes": len(body)}
 
 
 @app.get("/api/frame/{device_id}")
 def get_frame(device_id: str, user: Optional[str] = None):
-    room_key = make_room_key(device_id, user)
-    frame = engine.get_frame(room_key) or engine.get_frame(device_id)
+    frame = engine.resolve_frame_record(device_id, user)
     if not frame or not frame.get("data"):
         return Response(status_code=204)
     return Response(
@@ -208,7 +212,3 @@ async def websocket_viewer(websocket: WebSocket, device_id: str, user: Optional[
 @app.websocket("/ws/signal/{device_id}")
 async def websocket_signaling(websocket: WebSocket, device_id: str, user: Optional[str] = None):
     await engine.handle_viewer_ws(websocket, device_id, user=user)
-
-
-
-    
