@@ -167,33 +167,56 @@ public class InputInjectorService extends AccessibilityService {
         }
     }
 
-    public void executeCommandJson(JSONObject cmd) {
-        if (cmd == null) return;
+    public boolean executeCommandJson(JSONObject cmd) {
+        if (cmd == null) return false;
         String type = cmd.optString("type", "").toLowerCase();
+        boolean ok = false;
+        String detail = type;
         switch (type) {
-            case "tap":
-                performTapPct(cmd.optDouble("x_pct", 50.0), cmd.optDouble("y_pct", 50.0));
+            case "tap": {
+                double x = cmd.optDouble("x_pct", 50.0);
+                double y = cmd.optDouble("y_pct", 50.0);
+                ok = performTapPct(x, y);
+                detail = "tap(" + x + ", " + y + ")";
                 break;
-            case "swipe":
-                performSwipePct(
-                        cmd.optDouble("x1_pct", 50.0),
-                        cmd.optDouble("y1_pct", 70.0),
-                        cmd.optDouble("x2_pct", 50.0),
-                        cmd.optDouble("y2_pct", 30.0),
-                        cmd.optLong("duration_ms", 240L)
-                );
+            }
+            case "swipe": {
+                double x1 = cmd.optDouble("x1_pct", 50.0);
+                double y1 = cmd.optDouble("y1_pct", 70.0);
+                double x2 = cmd.optDouble("x2_pct", 50.0);
+                double y2 = cmd.optDouble("y2_pct", 30.0);
+                long dur = cmd.optLong("duration_ms", 240L);
+                ok = performSwipePct(x1, y1, x2, y2, dur);
+                detail = "swipe(" + x1 + "," + y1 + "->" + x2 + "," + y2 + ")";
                 break;
-            case "key":
-                performKeyAction(cmd.optString("key", ""));
+            }
+            case "key": {
+                String k = cmd.optString("key", "");
+                ok = performKeyAction(k);
+                detail = "key:" + k;
                 break;
-            case "power":
-                performPowerAction(cmd.optString("action", ""));
+            }
+            case "power": {
+                String act = cmd.optString("action", "");
+                ok = performPowerAction(act);
+                detail = "power:" + act;
                 break;
-            case "launch_app":
-                launchAppByPackage(cmd.optString("package", ""));
+            }
+            case "launch_app": {
+                String pkg = cmd.optString("package", "");
+                ok = launchAppByPackage(pkg);
+                detail = "launch_app:" + pkg;
                 break;
+            }
             default:
+                detail = "unknown:" + type;
                 break;
         }
+
+        MainActivity activeMain = MainActivity.getInstance();
+        if (activeMain != null) {
+            activeMain.reportCommandExecution(type, detail, ok);
+        }
+        return ok;
     }
 }

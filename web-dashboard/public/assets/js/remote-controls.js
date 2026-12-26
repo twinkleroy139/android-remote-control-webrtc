@@ -55,6 +55,7 @@ async function sendCommand(commandObj) {
     }
 
     const cleanDev = (DEVICE_ID || "ANDROID_AGENT_01").trim();
+    const sentAt = performance.now();
     const payload = {
         type: "command",
         device_id: cleanDev,
@@ -65,6 +66,10 @@ async function sendCommand(commandObj) {
     if (viewerWs && viewerWs.readyState === WebSocket.OPEN) {
         try {
             viewerWs.send(JSON.stringify(payload));
+            const rttMs = Math.max(1, Math.round(performance.now() - sentAt));
+            if (typeof recordCommandDispatchRtt === "function") {
+                recordCommandDispatchRtt(rttMs);
+            }
             return;
         } catch (e) {}
     }
@@ -80,9 +85,13 @@ async function sendCommand(commandObj) {
                 command: commandObj
             })
         });
+        const rttMs = Math.max(1, Math.round(performance.now() - sentAt));
+        if (typeof recordCommandDispatchRtt === "function") {
+            recordCommandDispatchRtt(rttMs);
+        }
         const data = await res.json();
         appendLogLine(
-            `[CMD QUEUED] ${JSON.stringify(commandObj)} -> queued=${Boolean(data.queued)} pushed_ws=${Boolean(data.pushed_ws)}`,
+            `[CMD QUEUED] ${JSON.stringify(commandObj)} -> queued=${Boolean(data.queued)} pushed_ws=${Boolean(data.pushed_ws)} (${rttMs}ms)`,
             "text-cyan-400"
         );
     } catch (err) {
@@ -112,6 +121,7 @@ async function runTestLiveConnection() {
     }
 
     appendLogLine(`[LIVE TEST] Checking room=${room} (user=${ACTIVE_USER || "Guest"}, device=${cleanDev})...`, "text-cyan-300");
+    const startMs = performance.now();
 
     try {
         if (viewerWs && viewerWs.readyState === WebSocket.OPEN) {
@@ -126,15 +136,21 @@ async function runTestLiveConnection() {
         const res = await fetch(`${API_BASE_URL}/api/devices/${encodeURIComponent(cleanDev)}${qs}`, {
             cache: "no-store"
         });
+        const rttMs = Math.max(1, Math.round(performance.now() - startMs));
+        if (typeof recordCommandDispatchRtt === "function") {
+            recordCommandDispatchRtt(rttMs);
+        }
         const data = await res.json();
         renderDeviceStatusData(data);
 
         const online = Boolean(data && data.online && data.device);
         const wsOpen = Boolean(data && data.device && data.device.ws_connected);
         const streaming = typeof isLiveFrameActive === "function" && isLiveFrameActive();
+        const ageMs = typeof getLastFrameAgeMs === "function" ? getLastFrameAgeMs() : -1;
+        const ageText = ageMs >= 0 ? `${ageMs}ms` : "none";
 
         appendLogLine(
-            `[LIVE TEST RESULT] online=${online} | device_ws=${wsOpen} | streaming_frames=${streaming}`,
+            `[LIVE TEST RESULT] online=${online} | device_ws=${wsOpen} | streaming_frames=${streaming} | frame_age=${ageText} | rtt=${rttMs}ms`,
             online || streaming ? "text-emerald-400" : "text-amber-300"
         );
     } catch (err) {

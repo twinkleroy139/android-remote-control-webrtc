@@ -67,6 +67,17 @@ public class MainActivity extends Activity implements BackendClient.Listener {
         }
     }
 
+    public void reportCommandExecution(String cmdType, String detail, boolean executed) {
+        if (backendClient != null) {
+            backendClient.sendCommandResult(cmdType, detail, executed);
+        }
+        mainHandler.post(() -> {
+            if (diagView != null) {
+                diagView.setText((executed ? "[EXEC OK] " : "[EXEC FAIL] ") + detail);
+            }
+        });
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -301,6 +312,8 @@ public class MainActivity extends Activity implements BackendClient.Listener {
         boolean ws = isClientWsOpen();
         boolean acc = InputInjectorService.isServiceRunning();
         boolean cap = ScreenCaptureService.isRunning();
+        long rtt = backendClient != null ? backendClient.getLastHeartbeatRttMs() : -1L;
+        String rttLabel = rtt > 0 ? (rtt + "ms") : "--";
 
         if (statusBanner != null) {
             statusBanner.setText(ws ? "• CONNECTED TO WEB (WS OPEN)" : "• CONNECTING / SYNCING");
@@ -310,7 +323,8 @@ public class MainActivity extends Activity implements BackendClient.Listener {
             infoView.setText(
                     "Gmail: " + (TextUtils.isEmpty(gmail) ? "(none)" : gmail) + "\n" +
                     "Room: " + dev + "\n" +
-                    "Accessibility: " + (acc ? "ACTIVE" : "OFF") + " | Screen Capture: " + (cap ? "RUNNING" : "STOPPED")
+                    "Accessibility: " + (acc ? "ACTIVE" : "OFF") + " | Screen Capture: " + (cap ? "RUNNING" : "STOPPED") + "\n" +
+                    "Heartbeat RTT: " + rttLabel
             );
         }
     }
@@ -336,6 +350,9 @@ public class MainActivity extends Activity implements BackendClient.Listener {
         InputInjectorService svc = InputInjectorService.getInstance();
         if (svc != null) {
             svc.executeCommandJson(command);
+        } else {
+            String type = command != null ? command.optString("type", "unknown") : "unknown";
+            reportCommandExecution(type, "accessibility_service_off", false);
         }
     }
 

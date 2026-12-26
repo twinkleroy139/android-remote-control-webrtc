@@ -37,6 +37,7 @@ public class BackendClient {
     private final OkHttpClient client;
     private volatile WebSocket webSocket;
     private volatile boolean wsOpen = false;
+    private volatile long lastHeartbeatRttMs = -1L;
 
     public BackendClient(String httpBaseUrl, String wsBaseUrl, String deviceId, String gmail, Listener listener) {
         this.httpBaseUrl = trimSlash(httpBaseUrl);
@@ -77,6 +78,10 @@ public class BackendClient {
 
     public boolean isWsOpen() {
         return wsOpen && webSocket != null;
+    }
+
+    public long getLastHeartbeatRttMs() {
+        return lastHeartbeatRttMs;
     }
 
     private String withUserQuery(String base) {
@@ -147,6 +152,23 @@ public class BackendClient {
         } catch (Exception ignored) {}
     }
 
+    public void sendCommandResult(String cmdType, String detail, boolean executed) {
+        if (!isWsOpen()) return;
+        try {
+            JSONObject msg = new JSONObject();
+            msg.put("type", "cmd_result");
+            msg.put("device_id", deviceId);
+            msg.put("room_key", getRoomKey());
+            msg.put("user", gmail);
+            msg.put("owner_gmail", gmail);
+            msg.put("cmd_type", cmdType);
+            msg.put("detail", detail);
+            msg.put("executed", executed);
+            msg.put("ts", System.currentTimeMillis());
+            webSocket.send(msg.toString());
+        } catch (Exception ignored) {}
+    }
+
     public void sendFrame(byte[] jpegBytes) {
         if (!isWsOpen() || jpegBytes == null || jpegBytes.length == 0) return;
         try {
@@ -155,6 +177,7 @@ public class BackendClient {
     }
 
     public boolean sendHeartbeat(boolean accessibilityEnabled, boolean captureRunning) {
+        long startMs = System.currentTimeMillis();
         try {
             JSONObject body = new JSONObject();
             body.put("device_id", deviceId);
@@ -186,21 +209,26 @@ public class BackendClient {
             }
             int code = conn.getResponseCode();
             conn.disconnect();
+            lastHeartbeatRttMs = Math.max(1L, System.currentTimeMillis() - startMs);
             return code >= 200 && code < 300;
         } catch (Exception e) {
+            lastHeartbeatRttMs = -1L;
             return false;
         }
     }
 
     public void runLiveConnectionTest(boolean accessibilityEnabled, boolean captureRunning) {
         new Thread(() -> {
+            long startMs = System.currentTimeMillis();
             connectWebSocket();
             boolean hbOk = sendHeartbeat(accessibilityEnabled, captureRunning);
             boolean wsActive = isWsOpen();
+            long elapsedMs = Math.max(1L, System.currentTimeMillis() - startMs);
+            String rttText = lastHeartbeatRttMs > 0 ? (lastHeartbeatRttMs + "ms") : (elapsedMs + "ms");
             if (listener != null) {
                 listener.onTestResult(
                         hbOk || wsActive,
-                        "Room=" + getRoomKey() + " | HB=" + (hbOk ? "OK" : "FAIL") + " | WS=" + (wsActive ? "OPEN" : "RETRYING")
+                        "Room=" + getRoomKey() + " | HB=" + (hbOk ? "OK" : "FAIL") + " | WS=" + (wsActive ? "OPEN" : "RETRYING") + " | RTT=" + rttText
                 );
             }
         }).start();

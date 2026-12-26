@@ -7,6 +7,7 @@ let frameDrawing = false;
 let lastWsFrameAt = 0;
 let lastDeviceRecord = null;
 let lastDeviceOnline = false;
+let lastRttMs = null;
 
 const canvas = document.getElementById("stream-canvas");
 if (canvas) {
@@ -22,6 +23,17 @@ if (canvas) {
 
 function isLiveFrameActive() {
     return lastWsFrameAt > 0 && (performance.now() - lastWsFrameAt) < 4000;
+}
+
+function getLastFrameAgeMs() {
+    if (!lastWsFrameAt) return -1;
+    return Math.max(0, Math.round(performance.now() - lastWsFrameAt));
+}
+
+function recordCommandDispatchRtt(rttMs) {
+    if (typeof rttMs === "number" && rttMs >= 0) {
+        lastRttMs = Math.round(rttMs);
+    }
 }
 
 function updateTopConnectionBadge() {
@@ -72,16 +84,20 @@ function renderTelemetryCards() {
         : (streaming ? `${DEVICE_ID} (Live Stream)` : DEVICE_ID);
     const accActive = Boolean(dev && dev.accessibility_enabled);
     const capActive = Boolean((dev && dev.capture_running) || streaming);
+    const frameAge = getLastFrameAgeMs();
     const seenLabel = (dev && dev.last_seen)
         ? new Date(dev.last_seen).toLocaleTimeString()
         : (streaming ? "Live Now" : "--");
+    const freshnessMeta = frameAge >= 0
+        ? `Frame age: ${frameAge}ms${lastRttMs !== null ? ` · RTT: ${lastRttMs}ms` : ""}`
+        : (lastRttMs !== null ? `RTT: ${lastRttMs}ms` : "");
 
     if (telGrid) {
         telGrid.innerHTML = `
             <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Device</span><div class="text-sm font-bold text-cyan-400 mt-1">${modelLabel}</div></div>
             <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Accessibility</span><div class="text-sm font-bold ${accActive ? "text-emerald-400" : "text-amber-400"} mt-1">${accActive ? "ACTIVE" : "OFF"}</div></div>
             <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Screen Capture</span><div class="text-sm font-bold ${capActive ? "text-emerald-400" : "text-slate-400"} mt-1">${capActive ? "RUNNING" : "STOPPED"}</div></div>
-            <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Last Seen</span><div class="text-xs font-bold text-cyan-400 mt-1">${seenLabel}</div></div>
+            <div class="bg-slate-950 p-3 rounded-lg border border-slate-800"><span class="text-[10px] text-slate-500 uppercase">Last Seen</span><div class="text-xs font-bold text-cyan-400 mt-1">${seenLabel}</div>${freshnessMeta ? `<div class="text-[10px] text-slate-400 mt-0.5">${freshnessMeta}</div>` : ""}</div>
         `;
     }
 }
@@ -115,10 +131,12 @@ async function drawFrameBlob(blob) {
 }
 
 async function pollDeviceStatus() {
+    const startMs = performance.now();
     try {
         const room = getRoomKey();
         const userQuery = ACTIVE_USER ? `?user=${encodeURIComponent(ACTIVE_USER)}` : "";
         const res = await fetch(`${API_BASE_URL}/api/devices/${encodeURIComponent(DEVICE_ID)}${userQuery}`, { cache: "no-store" });
+        recordCommandDispatchRtt(performance.now() - startMs);
         const data = await res.json();
         renderDeviceStatusData(data);
     } catch (err) {
@@ -166,6 +184,12 @@ function connectViewerWebSocket() {
                         `[CMD ACK] ${JSON.stringify(msg.command)} -> queued=${Boolean(msg.queued)} pushed_ws=${Boolean(msg.pushed_ws)}`,
                         "text-cyan-400"
                     );
+                } else if (msg.type === "cmd_result") {
+                    const ok = Boolean(msg.executed);
+                    appendLogLine(
+                        `[CMD EXEC] ${msg.detail || msg.cmd_type || "command"} -> ${ok ? "EXECUTED" : "FAILED"}`,
+                        ok ? "text-emerald-400" : "text-amber-300"
+                    );
                 } else if (msg.type === "ping_test_result") {
                     appendLogLine(
                         `[LIVE TEST] room=${msg.room_key} online=${Boolean(msg.online)} device_ws=${Boolean(msg.device_ws_connected)}`,
@@ -199,6 +223,7 @@ function reconnectViewerWebSocket() {
     lastWsFrameAt = 0;
     lastDeviceOnline = false;
     lastDeviceRecord = null;
+    lastRttMs = null;
     updateTopConnectionBadge();
     renderTelemetryCards();
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
