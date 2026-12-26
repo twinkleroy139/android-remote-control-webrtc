@@ -37,6 +37,7 @@ public class BackendClient {
     private final OkHttpClient client;
     private volatile WebSocket webSocket;
     private volatile boolean wsOpen = false;
+    private volatile boolean closedIntentionally = false;
     private volatile long lastHeartbeatRttMs = -1L;
 
     public BackendClient(String httpBaseUrl, String wsBaseUrl, String deviceId, String gmail, Listener listener) {
@@ -77,7 +78,11 @@ public class BackendClient {
     }
 
     public boolean isWsOpen() {
-        return wsOpen && webSocket != null;
+        return wsOpen && webSocket != null && !closedIntentionally;
+    }
+
+    public boolean isClosedIntentionally() {
+        return closedIntentionally;
     }
 
     public long getLastHeartbeatRttMs() {
@@ -91,15 +96,20 @@ public class BackendClient {
     }
 
     public void connectWebSocket() {
-        if (webSocket != null) {
-            try { webSocket.close(1000, "reconnect"); } catch (Exception ignored) {}
-            webSocket = null;
+        closedIntentionally = false;
+        WebSocket prev = webSocket;
+        webSocket = null;
+        wsOpen = false;
+        if (prev != null) {
+            try { prev.close(1000, "reconnect"); } catch (Exception ignored) {}
         }
         String url = withUserQuery(wsBaseUrl + "/ws/device/" + Uri.encode(deviceId));
         Request request = new Request.Builder().url(url).build();
-        webSocket = client.newWebSocket(request, new WebSocketListener() {
+        final WebSocket[] socketHolder = new WebSocket[1];
+        WebSocket socket = client.newWebSocket(request, new WebSocketListener() {
             @Override
             public void onOpen(WebSocket ws, Response response) {
+                if (closedIntentionally || socketHolder[0] != ws) return;
                 wsOpen = true;
                 sendReady();
                 if (listener != null) listener.onWsOpen(getRoomKey());
@@ -107,6 +117,7 @@ public class BackendClient {
 
             @Override
             public void onMessage(WebSocket ws, String text) {
+                if (closedIntentionally || socketHolder[0] != ws) return;
                 try {
                     JSONObject obj = new JSONObject(text);
                     String type = obj.optString("type", "");
@@ -122,22 +133,32 @@ public class BackendClient {
 
             @Override
             public void onClosing(WebSocket ws, int code, String reason) {
-                wsOpen = false;
+                if (socketHolder[0] == ws) {
+                    wsOpen = false;
+                }
                 ws.close(code, reason);
             }
 
             @Override
             public void onClosed(WebSocket ws, int code, String reason) {
+                if (socketHolder[0] != ws) return;
                 wsOpen = false;
-                if (listener != null) listener.onWsClosed(getRoomKey(), reason);
+                if (!closedIntentionally && listener != null) {
+                    listener.onWsClosed(getRoomKey(), reason);
+                }
             }
 
             @Override
             public void onFailure(WebSocket ws, Throwable t, Response response) {
+                if (socketHolder[0] != ws) return;
                 wsOpen = false;
-                if (listener != null) listener.onWsClosed(getRoomKey(), t != null ? t.getMessage() : "ws_error");
+                if (!closedIntentionally && listener != null) {
+                    listener.onWsClosed(getRoomKey(), t != null ? t.getMessage() : "ws_error");
+                }
             }
         });
+        socketHolder[0] = socket;
+        webSocket = socket;
     }
 
     public void sendReady() {
@@ -235,10 +256,12 @@ public class BackendClient {
     }
 
     public void close() {
+        closedIntentionally = true;
         wsOpen = false;
-        if (webSocket != null) {
-            try { webSocket.close(1000, "closed"); } catch (Exception ignored) {}
-            webSocket = null;
+        WebSocket current = webSocket;
+        webSocket = null;
+        if (current != null) {
+            try { current.close(1000, "closed"); } catch (Exception ignored) {}
         }
     }
 }

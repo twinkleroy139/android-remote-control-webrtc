@@ -38,10 +38,23 @@ public class MainActivity extends Activity implements BackendClient.Listener {
 
     private BackendClient backendClient;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private volatile boolean isResumedState = false;
+    private final Runnable wsReconnectRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isResumedState && backendClient != null && !backendClient.isClosedIntentionally() && !backendClient.isWsOpen()) {
+                backendClient.connectWebSocket();
+                mainHandler.post(() -> refreshStatusText());
+            }
+        }
+    };
     private final Runnable heartbeatRunnable = new Runnable() {
         @Override
         public void run() {
             if (backendClient != null) {
+                if (!backendClient.isClosedIntentionally() && !backendClient.isWsOpen()) {
+                    backendClient.connectWebSocket();
+                }
                 final boolean acc = InputInjectorService.isServiceRunning();
                 final boolean cap = ScreenCaptureService.isRunning();
                 new Thread(() -> {
@@ -235,6 +248,7 @@ public class MainActivity extends Activity implements BackendClient.Listener {
                 .putString("device_id", dev)
                 .apply();
 
+        mainHandler.removeCallbacks(wsReconnectRunnable);
         if (backendClient != null) {
             backendClient.close();
         }
@@ -331,6 +345,7 @@ public class MainActivity extends Activity implements BackendClient.Listener {
 
     @Override
     public void onWsOpen(String roomKey) {
+        mainHandler.removeCallbacks(wsReconnectRunnable);
         mainHandler.post(() -> {
             refreshStatusText();
             if (diagView != null) diagView.setText("WebSocket connected: " + roomKey);
@@ -342,6 +357,10 @@ public class MainActivity extends Activity implements BackendClient.Listener {
         mainHandler.post(() -> {
             refreshStatusText();
             if (diagView != null) diagView.setText("WebSocket state (" + roomKey + "): " + reason);
+            if (isResumedState && backendClient != null && !backendClient.isClosedIntentionally()) {
+                mainHandler.removeCallbacks(wsReconnectRunnable);
+                mainHandler.postDelayed(wsReconnectRunnable, 2000L);
+            }
         });
     }
 
@@ -369,6 +388,10 @@ public class MainActivity extends Activity implements BackendClient.Listener {
     @Override
     protected void onResume() {
         super.onResume();
+        isResumedState = true;
+        if (backendClient != null && !backendClient.isClosedIntentionally() && !backendClient.isWsOpen()) {
+            backendClient.connectWebSocket();
+        }
         refreshStatusText();
         mainHandler.removeCallbacks(heartbeatRunnable);
         mainHandler.post(heartbeatRunnable);
@@ -376,12 +399,16 @@ public class MainActivity extends Activity implements BackendClient.Listener {
 
     @Override
     protected void onPause() {
+        isResumedState = false;
+        mainHandler.removeCallbacks(wsReconnectRunnable);
         mainHandler.removeCallbacks(heartbeatRunnable);
         super.onPause();
     }
 
     @Override
     protected void onDestroy() {
+        isResumedState = false;
+        mainHandler.removeCallbacks(wsReconnectRunnable);
         mainHandler.removeCallbacks(heartbeatRunnable);
         if (backendClient != null) {
             backendClient.close();

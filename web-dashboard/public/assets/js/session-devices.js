@@ -124,6 +124,7 @@ function logoutUser() {
     nextUrl.searchParams.delete("user");
     window.history.replaceState({}, "", nextUrl.toString());
     syncSessionUI();
+    appendLogLine("[SESSION] Signed out; switched to Guest preview mode.", "text-amber-300");
     if (typeof reconnectViewerWebSocket === "function") reconnectViewerWebSocket();
     if (typeof pollDeviceStatus === "function") pollDeviceStatus();
     loadUserDevices();
@@ -244,17 +245,26 @@ async function deleteUserDevice(devId) {
     await fetch(`${FIREBASE_DB_URL}/users/${key}/devices/${encodeURIComponent(devId)}.json`, {
         method: "DELETE"
     });
+    if (devId === DEVICE_ID) {
+        DEVICE_ID = "ANDROID_AGENT_01";
+        localStorage.setItem("nexus_device_id", DEVICE_ID);
+        syncSessionUI();
+        if (typeof reconnectViewerWebSocket === "function") reconnectViewerWebSocket();
+        if (typeof pollDeviceStatus === "function") pollDeviceStatus();
+    }
     loadUserDevices();
 }
 
 function selectActiveDevice(devId) {
-    DEVICE_ID = devId;
+    const cleaned = (devId || "").trim().replace(/[^A-Za-z0-9_-]/g, "_") || "ANDROID_AGENT_01";
+    DEVICE_ID = cleaned;
     localStorage.setItem("nexus_device_id", DEVICE_ID);
     const nextUrl = new URL(window.location.href);
     nextUrl.searchParams.set("device", DEVICE_ID);
     if (ACTIVE_USER) nextUrl.searchParams.set("user", ACTIVE_USER);
     window.history.replaceState({}, "", nextUrl.toString());
     syncSessionUI();
+    appendLogLine(`[DEVICE SWITCH] Active target -> ${DEVICE_ID} (room=${getRoomKey()})`, "text-cyan-300");
     if (typeof reconnectViewerWebSocket === "function") reconnectViewerWebSocket();
     if (typeof pollDeviceStatus === "function") pollDeviceStatus();
     loadUserDevices();

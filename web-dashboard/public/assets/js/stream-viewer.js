@@ -155,18 +155,38 @@ function isViewerWsActive() {
     );
 }
 
+function scheduleViewerReconnect(delayMs = 2000) {
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
+    reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connectViewerWebSocket();
+    }, delayMs);
+}
+
 function connectViewerWebSocket() {
     if (viewerWs && (viewerWs.readyState === WebSocket.OPEN || viewerWs.readyState === WebSocket.CONNECTING)) return;
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
     try {
         const room = getRoomKey();
         const userQuery = ACTIVE_USER ? `?user=${encodeURIComponent(ACTIVE_USER)}` : "";
-        viewerWs = new WebSocket(`${WS_BASE_URL}/ws/viewer/${encodeURIComponent(DEVICE_ID)}${userQuery}`);
-        viewerWs.binaryType = "blob";
-        viewerWs.onopen = () => {
+        const socket = new WebSocket(`${WS_BASE_URL}/ws/viewer/${encodeURIComponent(DEVICE_ID)}${userQuery}`);
+        viewerWs = socket;
+        socket.binaryType = "blob";
+
+        socket.onopen = () => {
+            if (viewerWs !== socket) return;
             wsConnected = true;
             appendLogLine(`[WS] Live viewer connected for ${room} (HTTP frame polling paused when streaming)`, "text-emerald-400");
         };
-        viewerWs.onmessage = async (event) => {
+
+        socket.onmessage = async (event) => {
+            if (viewerWs !== socket) return;
             if (event.data instanceof Blob) {
                 await drawFrameBlob(event.data);
                 return;
@@ -198,23 +218,29 @@ function connectViewerWebSocket() {
                 }
             } catch (e) {}
         };
-        viewerWs.onclose = () => {
-            wsConnected = false;
+
+        socket.onclose = () => {
+            if (viewerWs === socket) {
+                wsConnected = false;
+                viewerWs = null;
+            }
             updateTopConnectionBadge();
-            if (!reconnectTimer) {
-                reconnectTimer = setTimeout(() => {
-                    reconnectTimer = null;
-                    connectViewerWebSocket();
-                }, 2000);
+            if (!document.hidden) {
+                scheduleViewerReconnect(2000);
             }
         };
-        viewerWs.onerror = () => {
+
+        socket.onerror = () => {
+            if (viewerWs !== socket) return;
             wsConnected = false;
             updateTopConnectionBadge();
         };
     } catch (e) {
         wsConnected = false;
         updateTopConnectionBadge();
+        if (!document.hidden) {
+            scheduleViewerReconnect(2000);
+        }
     }
 }
 
@@ -224,12 +250,24 @@ function reconnectViewerWebSocket() {
     lastDeviceOnline = false;
     lastDeviceRecord = null;
     lastRttMs = null;
+    frameTimestamps = [];
     updateTopConnectionBadge();
     renderTelemetryCards();
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
-    if (viewerWs) { try { viewerWs.close(); } catch (e) {} viewerWs = null; }
+    const oldWs = viewerWs;
+    viewerWs = null;
+    if (oldWs) { try { oldWs.close(1000, "switch"); } catch (e) {} }
     connectViewerWebSocket();
 }
+
+document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+        if (!viewerWs || (viewerWs.readyState !== WebSocket.OPEN && viewerWs.readyState !== WebSocket.CONNECTING)) {
+            connectViewerWebSocket();
+        }
+        pollDeviceStatus();
+    }
+});
 
 setInterval(() => {
     updateTopConnectionBadge();
@@ -238,7 +276,7 @@ setInterval(() => {
 
 // Fallback HTTP poll runs only when WebSocket is not open or no WS frame arrived recently
 setInterval(async () => {
-    if (!canvas || frameInFlight) return;
+    if (!canvas || frameInFlight || document.hidden) return;
     if (viewerWs && viewerWs.readyState === WebSocket.OPEN && isViewerWsActive()) return;
     frameInFlight = true;
     try {
